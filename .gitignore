@@ -1,0 +1,8 @@
+/target
+.vscode
+Core_Diagnostics
+*.txt
+*.log
+*.ps1
+.cargo/
+boost-sys/boost_1_91_0/
