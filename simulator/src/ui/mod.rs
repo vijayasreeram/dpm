@@ -9,6 +9,7 @@ pub mod drawing;
 pub mod meshing;
 pub mod simulation;
 pub mod unicode_symbols;
+pub mod premium;
 pub mod gnomon;
 
 mod project_handle;

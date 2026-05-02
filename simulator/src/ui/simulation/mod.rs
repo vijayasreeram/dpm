@@ -61,6 +61,9 @@ pub struct Page {
     show_broken_elements: bool,
     show_force_vectors: bool,
     auto_rotate: bool,
+    // Animation state: used for smooth transitions and dynamic accents
+    sidebar_anim: f32,
+    analytics_anim: f32,
 }
 
 #[derive(Debug)]
@@ -154,6 +157,8 @@ impl Page {
             show_broken_elements: true,
             show_force_vectors: false,
             auto_rotate: false,
+            sidebar_anim: 1.0,
+            analytics_anim: 1.0,
         }
     }
 
@@ -270,32 +275,43 @@ impl Page {
 
     fn instructions(ui: &mut Ui, state: &State) {
         puffin::profile_function!();
-        ui.collapsing("Instructions", |ui| {
-            if state == &State::Unconfigured {
-                ui.label("Configure engine by clicking the button below.");
-            }
-            ui.label("You can plot stress in an element by hovering over an element and clicking it.\n\
-            Similarly, you can plot displacement of a node by hovering over it (it will be highlighted \
-            if it's within the vicinity of mouse pointer) and right-clicking the mouse.\n\
-            The 'Plot' menu item in the menu bar has options to discard existing plots, and also has an option to \
-            select a boundary in order to plot average force / displacement on it. Do note that if it is a force \
-            boundary, only average displacement will be plotted and vice-versa, since force and displacement are \
-            conjugate pairs. Whereas for a free boundary, both will be plotted. \n\
-            You can choose to not display stress by coloring elements, which will result in a faster simulation.\n\
-            You can also select which component of the stress should be used to color the triangles by \
-            selecting one of the radio buttons in the control panel.\n\
-            Hovering over an element will display it's stress component and strain energy at the moment.\n\
-            You can zoom in / out by holding down Ctrl and scrolling mouse wheel up / down.\n\
-            You can drag the image by holding down primary mouse button and dragging the mouse.");
-            if state == &State::Unconfigured {
-                return;
-            }
-            ui.label("You can pause / play and rewind the simulation.\nProgress of simulation will be \
-            displayed in the progress bar.\n\
-            You can reconfigure the engine by clicking the button in the bottom panel.\n\
-            Changing values such as refresh period or duration of the simulation will not \
-            cause the simulation to restart.");
-        });
+        egui::CollapsingHeader::new("ℹ️ Simulation Guide")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                if state == &State::Unconfigured {
+                    ui.label(egui::RichText::new("⚠️ System Unconfigured").color(Color32::from_rgb(251, 191, 36)).strong());
+                    ui.label("Please configure the physics engine in the sidebar to begin.");
+                    ui.add_space(8.0);
+                }
+
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    
+                    ui.label(egui::RichText::new("🖱 Interaction").strong());
+                    ui.horizontal(|ui| {
+                        ui.label("•");
+                        ui.label("Left-click an element to track its stress history.");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("•");
+                        ui.label("Right-click a node to track its displacement.");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("•");
+                        ui.label("Right-click + Drag to rotate the 3D view.");
+                    });
+                    
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("📊 Analytics").strong());
+                    ui.label("Use the 'Plot' menu to track boundary averages and manage active plots.");
+                    
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("⚙️ Performance").strong());
+                    ui.label("Disable 'Stress Gradients' in the sidebar for faster real-time processing.");
+                });
+                ui.add_space(8.0);
+            });
     }
 
     #[must_use]
@@ -404,80 +420,116 @@ impl Page {
         }
 
         if self.show_analytics && !self.analytics_history.is_empty() {
+            // Smooth slide-in: animate the panel width from 0→300 over 0.35s
+            let panel_anim = ui.ctx().animate_bool_with_time(
+                egui::Id::new("analytics_panel_anim"),
+                true,
+                0.35,
+            );
+            let panel_width = egui::lerp(0.0..=300.0, panel_anim);
+
+            let glass_fill = if ui.visuals().dark_mode {
+                egui::Color32::from_rgba_unmultiplied(16, 16, 24, 210)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(248, 250, 255, 220)
+            };
+
             SidePanel::right("simulation_analytics_panel")
                 .resizable(true)
-                .default_width(250.0)
+                .default_width(panel_width)
+                .min_width(panel_width.min(300.0))
+                .frame(egui::Frame::none()
+                    .fill(glass_fill)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 30)))
+                    .inner_margin(8.0))
                 .show_inside(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.strong("Real-Time Analytics");
-                        ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.add_space(8.0);
+                        super::premium::premium_card(ui, "📊 Real-Time Analytics", |ui| {
                         
                         
-                        ui.label("Total Strain Energy (J)");
+                        ui.label(egui::RichText::new("Total Strain Energy (J)").small().strong());
                         Plot::new("energy_plot")
-                            .height(150.0)
-                            .show_axes(true)
+                            .height(140.0)
+                            .allow_drag(false)
+                            .allow_zoom(false)
+                            .allow_scroll(false)
+                            .show_axes([false, true])
                             .show(ui, |plot_ui| {
                                 let points: Vec<[f64; 2]> = self.analytics_history.iter()
                                     .map(|p| [p.time, p.total_strain_energy])
                                     .collect();
-                                plot_ui.line(Line::new(points).color(Color32::LIGHT_BLUE));
+                                plot_ui.line(Line::new(points).color(Color32::from_rgb(129, 140, 248)).width(2.0));
                             });
                         
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         
-                        ui.label(format!("Max Stress ({})", self.stress_tensor_component));
+                        ui.label(egui::RichText::new(format!("Peak Stress ({})", self.stress_tensor_component)).small().strong());
                         Plot::new("max_stress_plot")
-                            .height(150.0)
-                            .show_axes(true)
+                            .height(140.0)
+                            .allow_drag(false)
+                            .allow_zoom(false)
+                            .allow_scroll(false)
+                            .show_axes([false, true])
                             .show(ui, |plot_ui| {
                                 let points: Vec<[f64; 2]> = self.analytics_history.iter()
                                     .map(|p| [p.time, p.max_stress])
                                     .collect();
-                                plot_ui.line(Line::new(points).color(Color32::from_rgb(0xFF, 0x80, 0x80)));
+                                plot_ui.line(Line::new(points).color(Color32::from_rgb(248, 113, 113)).width(2.0));
                             });
+                        });
 
-                        ui.add_space(10.0);
-                        ui.separator();
+                        ui.add_space(12.0);
 
-                        // --- Live summary numbers ---
-                        if let Some(latest) = self.analytics_history.last() {
-                            ui.horizontal(|ui| {
-                                ui.label("⏱ Time:");
-                                ui.strong(format!("{:.4} s", latest.time));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("⚡ Energy:");
-                                ui.strong(format!("{:.3e} J", latest.total_strain_energy));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("📊 Peak σ:");
-                                ui.strong(Self::format_stress(latest.max_stress as f32));
-                            });
-                        }
+                        super::premium::premium_card(ui, "📈 Metrics Summary", |ui| {
+                            ui.add_space(4.0);
 
-                        ui.add_space(8.0);
-
-                        // --- CSV Export ---
-                        if ui.button("⬇ Export CSV").on_hover_text("Save analytics history as a CSV file").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_file_name("analytics.csv")
-                                .add_filter("CSV", &["csv"])
-                                .save_file()
-                            {
-                                let mut csv = String::from("time_s,total_strain_energy_J,max_stress_Pa\n");
-                                for pt in &self.analytics_history {
-                                    csv.push_str(&format!("{:.6},{:.6},{:.6}\n",
-                                        pt.time, pt.total_strain_energy, pt.max_stress));
-                                }
-                                let _ = std::fs::write(&path, csv);
+                            if let Some(latest) = self.analytics_history.last() {
+                                ui.horizontal(|ui| {
+                                    ui.label("Elapsed Time:");
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.strong(format!("{:.4} s", latest.time));
+                                    });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Energy Density:");
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.strong(format!("{:.3e} J", latest.total_strain_energy));
+                                    });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Peak Stress (σ):");
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.strong(Self::format_stress(latest.max_stress as f32));
+                                    });
+                                });
                             }
-                        }
 
-                        // --- Clear history ---
-                        if ui.button("🗑 Clear History").clicked() {
-                            self.analytics_history.clear();
-                        }
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
+                            ui.horizontal(|ui| {
+                                if ui.button("⬇ Export CSV").clicked() {
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .set_file_name("simulation_data.csv")
+                                        .add_filter("CSV", &["csv"])
+                                        .save_file()
+                                    {
+                                        let mut csv = String::from("time,strain_energy,max_stress\n");
+                                        for pt in &self.analytics_history {
+                                            csv.push_str(&format!("{:.6},{:.6},{:.6}\n",
+                                                pt.time, pt.total_strain_energy, pt.max_stress));
+                                        }
+                                        let _ = std::fs::write(&path, csv);
+                                    }
+                                }
+                                if ui.button("🗑 Clear").clicked() {
+                                    self.analytics_history.clear();
+                                }
+                            });
+                        });
+                        ui.add_space(20.0);
                     });
                 });
         }
@@ -525,155 +577,178 @@ impl Page {
 
     fn add_physics_sidebar(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
-        use egui::Color32;
         use crate::model::engine::State;
-        
+
+        // Smooth slide-in on first render
+        let sidebar_anim = ui.ctx().animate_bool_with_time(
+            egui::Id::new("physics_sidebar_anim"), true, 0.3
+        );
+        let sidebar_width = egui::lerp(0.0..=280.0, sidebar_anim);
+
+        let glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(14, 14, 22, 215)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(250, 252, 255, 220)
+        };
+
         SidePanel::left("simulation_physics_panel")
             .resizable(true)
-            .default_width(260.0)
+            .default_width(sidebar_width)
+            .min_width(sidebar_width.min(280.0))
+            .frame(egui::Frame::none()
+                .fill(glass_fill)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 25)))
+                .inner_margin(8.0))
             .show_inside(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     
                     // --- Physics & Material Card ---
-                    egui::Frame::group(ui.style())
-                        .fill(ui.visuals().faint_bg_color)
-                        .rounding(8.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical(|ui| {
-                                ui.strong("Physics & Material");
-                                ui.separator();
-                                
-                                let state = self.receivers.state_receiver.data;
-                                let config = self.receivers.config_receiver.data.as_ref();
+                    super::premium::premium_card(ui, "🧬 Physics & Material", |ui| {
+                        let _state = self.receivers.state_receiver.data;
+                        let config = self.receivers.config_receiver.data.as_ref();
 
-                                if let Some(config) = config {
-                                    let mp = config.cpd_config().material_props();
-                                    let bp = mp.bulk_props();
+                        if let Some(config) = config {
+                            let mp = config.cpd_config().material_props();
+                            let bp = mp.bulk_props();
 
-                                    ui.label(format!("Density: {} kg/m³", bp.density()));
-                                    ui.label(format!("Damping: {}", bp.damping()));
+                            ui.horizontal(|ui| {
+                                ui.label("Density:");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.strong(format!("{} kg/m³", bp.density()));
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Damping:");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.strong(format!("{:.4}", bp.damping()));
+                                });
+                            });
 
-                                    match mp {
-                                        cpd::MaterialProps::Isotropic(p) => {
-                                            ui.label("Type: Isotropic");
-                                            ui.label(format!("E: {:.2e} Pa", p.elasticity_modulus()));
-                                            ui.label(format!("ν: {:.2}", p.poissons_ratio()));
-                                        }
-                                        cpd::MaterialProps::Orthotropic(p) => {
-                                            ui.label("Type: Orthotropic");
-                                            ui.label(format!("Ex: {:.2e}", p.elasticity_modulus_x()));
-                                            ui.label(format!("Ey: {:.2e}", p.elasticity_modulus_y()));
-                                        }
-                                    }
-                                    
-                                    ui.add_space(8.0);
-                                    if ui.button("⚙ Edit Physics").clicked() {
-                                        let mesh = self.engine.project_data().state().mesh.clone();
-                                        self.config_dialog_state.replace(config_dialog::State::new(config, mesh));
-                                    }
-                                    
-                                    ui.add_space(10.0);
-                                    ui.strong("Simulation Config");
-                                    ui.separator();
-                                    ui.label(format!("Duration: {:.1}s", config.cpd_config().duration().as_secs_f32()));
-                                    ui.label(format!("Step: {:.2e}s", config.cpd_config().time_delta().as_secs_f64()));
-                                    ui.label(format!("Refresh: every {} steps", config.refresh_period()));
-                                } else {
-                                    ui.colored_label(Color32::from_rgb(255, 165, 0), "Engine not configured");
-                                    if ui.button("🚀 Setup Physics").clicked() {
-                                        let mesh = self.engine.project_data().state().mesh.clone();
-                                        self.config_dialog_state.replace(config_dialog::State::default(mesh));
-                                    }
-                                    ui.small("Set material properties to start simulation");
+                            ui.separator();
+
+                            match mp {
+                                cpd::MaterialProps::Isotropic(p) => {
+                                    ui.label(egui::RichText::new("Isotropic Model").italics().small());
+                                    ui.horizontal(|ui| {
+                                        ui.label("Modulus (E):");
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.strong(format!("{:.2e} Pa", p.elasticity_modulus()));
+                                        });
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Poisson (ν):");
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.strong(format!("{:.2}", p.poissons_ratio()));
+                                        });
+                                    });
                                 }
+                                cpd::MaterialProps::Orthotropic(p) => {
+                                    ui.label(egui::RichText::new("Orthotropic Model").italics().small());
+                                    ui.label(format!("Ex: {:.2e}", p.elasticity_modulus_x()));
+                                    ui.label(format!("Ey: {:.2e}", p.elasticity_modulus_y()));
+                                }
+                            }
+                            
+                            ui.add_space(12.0);
+                            if ui.button(format!("{} Edit Material Properties", unicode_symbols::GEAR)).clicked() {
+                                let mesh = self.engine.project_data().state().mesh.clone();
+                                self.config_dialog_state.replace(config_dialog::State::new(config, mesh));
+                            }
+                        } else {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(10.0);
+                                ui.colored_label(ORANGE, "Engine not configured");
+                                if ui.button("🚀 Initialize Solver").clicked() {
+                                    let mesh = self.engine.project_data().state().mesh.clone();
+                                    self.config_dialog_state.replace(config_dialog::State::default(mesh));
+                                }
+                                ui.add_space(10.0);
+                            });
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // --- Simulation Config Card ---
+                    if let Some(config) = self.receivers.config_receiver.data.as_ref() {
+                        super::premium::premium_card(ui, "⏱ Simulation Control", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Total Duration:");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.strong(format!("{:.2} s", config.cpd_config().duration().as_secs_f32()));
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Time Step (Δt):");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.strong(format!("{:.1e} s", config.cpd_config().time_delta().as_secs_f64()));
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Refresh Sync:");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(format!("{} steps", config.refresh_period()));
+                                });
                             });
                         });
-
-                    ui.add_space(10.0);
+                        ui.add_space(12.0);
+                    }
 
                     // --- Visualization Settings ---
-                    egui::Frame::group(ui.style())
-                        .fill(ui.visuals().faint_bg_color)
-                        .rounding(8.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical(|ui| {
-                                ui.strong("Visualization");
-                                ui.separator();
-                                ui.checkbox(&mut self.show_analytics, "Show Analytics Panel");
-                                ui.checkbox(&mut self.auto_rotate, "Auto-Rotate 360°");
-                                ui.checkbox(&mut self.slice_enabled, "Enable Slicing Plane");
-                                if self.slice_enabled {
-                                    ui.add(egui::Slider::new(&mut self.slice_z, -10.0..=10.0).text("Z-Slice"));
-                                    ui.small("Hide elements behind plane");
-                                }
-                                ui.separator();
-                                ui.checkbox(&mut self.show_stress_gradients, "Show Stress Gradients");
-                                ui.checkbox(&mut self.show_broken_elements, "Highlight Broken Elements");
-                                ui.checkbox(&mut self.show_force_vectors, "Show Force Vectors");
-                                
-                                if self.show_stress_gradients {
-                                    ui.add_space(5.0);
-                                    ui.label("Active Component:");
-                                    egui::Grid::new("stress_comp_grid").show(ui, |ui| {
-                                        let mut count = 0;
-                                        for component in nalgebra_ext::matrix3::Component::iter() {
-                                            ui.radio_value(
-                                                &mut self.stress_tensor_component,
-                                                component,
-                                                component.to_string(),
-                                            );
-                                            count += 1;
-                                            if count % 3 == 0 {
-                                                ui.end_row();
-                                            }
-                                        }
-                                    });
+                    super::premium::premium_card(ui, "👁 Visualization", |ui| {
+                        ui.checkbox(&mut self.show_analytics, "Real-time Analytics HUD");
+                        ui.checkbox(&mut self.auto_rotate, "Continuous Auto-Rotation");
+                        ui.checkbox(&mut self.slice_enabled, "Enable Slicing Plane");
+                        if self.slice_enabled {
+                            ui.indent("slice_indent", |ui| {
+                                ui.add(egui::Slider::new(&mut self.slice_z, -10.0..=10.0).text("Z-Offset"));
+                            });
+                        }
+                        
+                        ui.separator();
+                        
+                        ui.checkbox(&mut self.show_stress_gradients, "Color Stress Gradients");
+                        ui.checkbox(&mut self.show_broken_elements, "Highlight Fracture Zones");
+                        ui.checkbox(&mut self.show_force_vectors, "Visualize Force Vectors");
+                        
+                        if self.show_stress_gradients {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Stress Component").small().strong());
+                            egui::Grid::new("stress_comp_grid").spacing([8.0, 4.0]).show(ui, |ui| {
+                                let mut count = 0;
+                                for component in nalgebra_ext::matrix3::Component::iter() {
+                                    ui.radio_value(
+                                        &mut self.stress_tensor_component,
+                                        component,
+                                        egui::RichText::new(component.to_string()).small(),
+                                    );
+                                    count += 1;
+                                    if count % 3 == 0 { ui.end_row(); }
                                 }
                             });
-                        });
-                        
-                    ui.add_space(10.0);
-                    
-                    // --- Engine Operations ---
-                    egui::Frame::group(ui.style())
-                        .fill(ui.visuals().faint_bg_color)
-                        .rounding(8.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical(|ui| {
-                                ui.strong("View & Reset");
-                                ui.separator();
-                                let state = self.receivers.state_receiver.data;
-                                let label = if state == State::Unconfigured {
-                                    format!("{} Configure Engine", unicode_symbols::GEAR)
-                                } else {
-                                    format!("{} Reconfigure Engine", unicode_symbols::GEAR)
-                                };
-                                let response = ui.add_enabled(state != State::Running, egui::Button::new(label));
-                                if response.clicked() {
-                                    let mesh = self.engine.project_data().state().mesh.clone();
-                                    let current_config = self.receivers.config_receiver.data.as_ref();
-                                    self.config_dialog_state.replace(match current_config {
-                                        Some(config) => config_dialog::State::new(config, mesh),
-                                        None => config_dialog::State::default(mesh),
-                                    });
-                                }
-                                if ui.button("⟳ Reset View").on_hover_text("Reset camera to default isometric view").clicked() {
-                                    self.rotation_x = -0.5;
-                                    self.rotation_y = 0.5;
-                                }
-                            });
-                        });
-                        
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.small("Rotation: Right-click + Drag");
-                        ui.small("Zoom: Ctrl + Scroll");
-                        ui.small("Pan: Left-click + Drag");
+                        }
                     });
+                        
+                    ui.add_space(12.0);
+                    
+                    // --- View & Navigation ---
+                    super::premium::premium_card(ui, "🎮 Viewport", |ui| {
+                        ui.vertical_centered_justified(|ui| {
+                            if ui.button("⟳ Reset Camera View").clicked() {
+                                self.rotation_x = -0.5;
+                                self.rotation_y = 0.5;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.small("🖱 Rotate: Right-click + Drag");
+                            ui.small("🔍 Zoom: Ctrl + Scroll");
+                            ui.small("✋ Pan: Left-click + Drag");
+                        });
+                    });
+
+                    ui.add_space(20.0);
                 });
             });
     }
@@ -715,54 +790,110 @@ impl Page {
     fn add_controls(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
         use crate::model::engine::State;
-        use egui::Color32;
         let state = self.receivers.state_receiver.data;
 
         if state == State::Unconfigured {
             ui.horizontal(|ui| {
-                ui.label("Configure physics in the left panel to begin.");
+                super::premium::status_dot(ui, false);
+                ui.label(egui::RichText::new("Configure physics to begin simulation").italics().weak());
             });
             return;
         }
 
+        // Smooth transition: animate the control bar background tint on state change
+        let is_running = state == State::Running;
+        let run_anim = ui.ctx().animate_bool_with_time(
+            egui::Id::new("sim_run_anim"), is_running, 0.4
+        );
+        // Paint a subtle animated accent glow behind the control bar
+        let bar_rect = ui.max_rect();
+        let glow_alpha = (run_anim * 18.0) as u8;
+        ui.painter().rect_filled(
+            bar_rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(99, 102, 241, glow_alpha),
+        );
+
         ui.horizontal(|ui| {
-            // Stats HUD
-            if let Some(frame) = self.receivers.frame_receiver.data.as_ref() {
-                let data = frame.data();
-                ui.label(format!("🔵 Nodes: {}", data.nodes().len()));
-                ui.add_space(10.0);
-                ui.label(format!("🔺 Elements: {}", data.elements().len()));
-                let broken = data.elements().iter().filter(|e| *e.is_broken()).count();
-                if broken > 0 {
-                    ui.add_space(10.0);
-                    ui.colored_label(Color32::from_rgb(255, 80, 80), format!("💔 Broken: {broken}"));
-                }
-            }
-            
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let frame = self.receivers.frame_receiver.data.as_ref();
-                if let Some(runtime) = frame.and_then(|f| *f.runtime()) {
-                    ui.label(format!("Runtime: {runtime:#?}"));
-                }
-                
-                let opt = frame.and_then(|f| {
-                    f.total_iterations().map(|total_iterations| (f.iterations(), total_iterations))
-                });
-                if let Some((iterations, total_iterations)) = opt {
-                    ui.label(format!("Progress: {iterations}/{total_iterations}"));
+            // --- Left: Status dot + Simulation Stats ---
+            ui.horizontal(|ui| {
+                super::premium::status_dot(ui, is_running);
+                ui.add_space(4.0);
+
+                let state_label = match state {
+                    State::Running => egui::RichText::new("RUNNING").size(10.5)
+                        .color(egui::Color32::from_rgb(74, 222, 128)).strong(),
+                    State::Paused  => egui::RichText::new("PAUSED").size(10.5)
+                        .color(egui::Color32::from_rgb(251, 191, 36)).strong(),
+                    _              => egui::RichText::new("READY").size(10.5).weak(),
                 };
-                
-                ui.add_space(10.0);
-                
-                let progress = frame.map(|frame| *frame.progress()).unwrap_or_default();
-                if progress > 0.0 {
-                    let response = ui.button(unicode_symbols::REFRESH).on_hover_text("Reset simulation.");
-                    if response.clicked() {
-                        self.engine.rewind();
+                ui.label(state_label);
+
+                ui.add_space(16.0);
+
+                if let Some(frame) = self.receivers.frame_receiver.data.as_ref() {
+                    let data = frame.data();
+                    ui.label(egui::RichText::new(format!("{} {}", unicode_symbols::BULLET, data.nodes().len())).small().weak());
+                    ui.label(egui::RichText::new("nodes").small().weak());
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(format!("🔺 {}", data.elements().len())).small().weak());
+                    ui.label(egui::RichText::new("elements").small().weak());
+                    let broken = data.elements().iter().filter(|e| *e.is_broken()).count();
+                    if broken > 0 {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::from_rgb(248, 113, 113), format!("💔 {broken} broken"));
                     }
                 }
-                self.playback_toggle(ui, state);
-                ui.add(egui::ProgressBar::new(progress).show_percentage());
+            });
+
+            // --- Center: Playback HUD ---
+            let available_width = ui.available_width();
+            ui.allocate_ui_at_rect(egui::Rect::from_center_size(
+                ui.cursor().center() + egui::vec2(available_width / 2.0 - 60.0, 0.0),
+                egui::vec2(120.0, 32.0),
+            ), |ui| {
+                ui.horizontal(|ui| {
+                    let frame = self.receivers.frame_receiver.data.as_ref();
+                    let progress = frame.map(|f| *f.progress()).unwrap_or_default();
+                    if progress > 0.0 {
+                        if ui.button(egui::RichText::new(unicode_symbols::REFRESH).size(16.0))
+                            .on_hover_text("Reset simulation").clicked() {
+                            self.engine.rewind();
+                        }
+                    }
+                    self.playback_toggle(ui, state);
+                });
+            });
+
+            // --- Right: Animated Progress + Runtime ---
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let frame = self.receivers.frame_receiver.data.as_ref();
+
+                if let Some(runtime) = frame.and_then(|f| *f.runtime()) {
+                    ui.label(egui::RichText::new(format!("{runtime:#?}")).small().weak());
+                    ui.label(egui::RichText::new("runtime:").small().weak());
+                }
+                ui.add_space(12.0);
+
+                if let Some(f) = frame {
+                    if let Some(total) = f.total_iterations() {
+                        let progress = *f.progress();
+
+                        // Smooth color lerp: blue when idle → indigo-violet when running
+                        let r = egui::lerp(79.0..=99.0, run_anim) as u8;
+                        let g = egui::lerp(70.0..=60.0, run_anim) as u8;
+                        let b = egui::lerp(229.0..=241.0, run_anim) as u8;
+                        let bar_color = egui::Color32::from_rgb(r, g, b);
+
+                        ui.add(egui::ProgressBar::new(progress)
+                            .show_percentage()
+                            .desired_width(120.0)
+                            .rounding(egui::Rounding::same(4.0))
+                            .fill(bar_color)
+                        );
+                        ui.label(egui::RichText::new(format!("{}/{}", f.iterations(), total)).small().weak());
+                    }
+                }
             });
         });
     }
@@ -777,13 +908,19 @@ impl Page {
             return;
         };
         shortcut!(PLAYBACK, Modifiers::NONE, Key::Space);
-        let response = ui
-            .add(Button::new(symbol).shortcut_text(ui.ctx().format_shortcut(&PLAYBACK_SHORTCUT)))
+        
+        let button = Button::new(egui::RichText::new(symbol).size(20.0))
+            .shortcut_text(ui.ctx().format_shortcut(&PLAYBACK_SHORTCUT))
+            .rounding(egui::Rounding::same(6.0))
+            .stroke(ui.visuals().widgets.inactive.bg_stroke);
+            
+        let response = ui.add(button)
             .on_hover_text(if state == State::Running {
-                "Pause simulation."
+                "Pause simulation (Space)"
             } else {
-                "Resume simulation."
+                "Resume simulation (Space)"
             });
+            
         let toggle_playback = response.clicked() || super::consume_shortcut(ui, &PLAYBACK_SHORTCUT);
         if !toggle_playback {
             return;
@@ -1049,14 +1186,6 @@ impl Page {
             .inner
     }
 
-    fn project_raw(p: [f32; 3], rx: f32, ry: f32) -> [f64; 2] {
-        let (sx, cx) = rx.sin_cos();
-        let (sy, cy) = ry.sin_cos();
-        let x = p[0] * cy + p[2] * sy;
-        let z = -p[0] * sy + p[2] * cy;
-        let y = p[1] * cx - z * sx;
-        [x as f64, y as f64]
-    }
 
 
 
@@ -1090,9 +1219,6 @@ impl Page {
         }).collect();
 
         let plot_response = plot_config().show(ui, |ui| {
-            let geometry = self.engine.polygon_data().plot_geometry();
-            plot_utils::plot_cached_geometry(ui, geometry, plot_utils::default_transform);
-            
             if ui.response().dragged_by(egui::PointerButton::Secondary) {
                 let delta = ui.response().drag_delta();
                 self.rotation_y += delta.x * 0.01;
@@ -1182,90 +1308,6 @@ impl Page {
         }
     }
 
-    fn plot_element(
-        ui: &mut PlotUi,
-        data: &ExportData,
-        index: usize,
-        stress: f32,
-        min_stress: f32,
-        max_stress: f32,
-        rx: f32,
-        ry: f32,
-    ) -> FramePlotHoverResponse {
-        puffin::profile_function!();
-        let color = {
-            puffin::profile_scope!("lerp_color");
-            let stress_range = max_stress - min_stress;
-            let t = if stress_range == 0.0 {
-                1.0
-            } else {
-                (max_stress - stress) / stress_range
-            };
-            Hsva {
-                h: egui::lerp(0.0..=(2.0 / 3.0), t),
-                s: 1.0,
-                v: 1.0,
-                a: 1.0,
-            }
-        };
-
-        let vertices = data.element_vertices(index);
-
-        let hover_response = {
-            puffin::profile_scope!("element_hover_response");
-            ui.pointer_coordinate()
-                .and_then(|coords| {
-                    let transform = ui.transform();
-                    let pos = transform.position_from_point(&coords);
-                    data.elements()[index]
-                        .indices()
-                        .iter()
-                        .copied()
-                        .find_map(|index| {
-                            let projected = Self::project_raw(data.node_position(index), rx, ry);
-                            let node_plot_point = PlotPoint::new(projected[0], projected[1]);
-                            let plot_point_vec = node_plot_point.to_pos2() - coords.to_pos2();
-                            let node_pos = transform.position_from_point(&node_plot_point);
-                            let pos_vec = node_pos - pos;
-                            (pos_vec.length_sq() < 30.0 && plot_point_vec.length_sq() < 1e-7)
-                                .then_some(FramePlotHoverResponse::VertexIndex(index))
-                        })
-                        .or_else(|| {
-                            let p0 = Self::project_raw(vertices[0], rx, ry).map(|v| v as f32);
-                            let p1 = Self::project_raw(vertices[1], rx, ry).map(|v| v as f32);
-                            let p2 = Self::project_raw(vertices[2], rx, ry).map(|v| v as f32);
-                            let p3 = Self::project_raw(vertices[3], rx, ry).map(|v| v as f32);
-                            let p = [coords.x as f32, coords.y as f32];
-                            (Self::p_is_inside_abc(&p0, &p1, &p2, p) ||
-                             Self::p_is_inside_abc(&p0, &p1, &p3, p) ||
-                             Self::p_is_inside_abc(&p0, &p2, &p3, p) ||
-                             Self::p_is_inside_abc(&p1, &p2, &p3, p))
-                            .then_some(FramePlotHoverResponse::ElementIndex(index))
-                        })
-                })
-                .unwrap_or_default()
-        };
-
-        {
-            puffin::profile_scope!("ui_add_polygon");
-            ui.polygon(
-                Polygon::new(vertices.map(|v| Self::project_raw(v, rx, ry)).to_vec())
-                    .stroke(Stroke::new(0.35, super::on_primary_color(ui.ctx())))
-                    .fill_color(color),
-            );
-        }
-
-        if let FramePlotHoverResponse::VertexIndex(index) = hover_response {
-            puffin::profile_scope!("ui_add_hovered_point");
-            ui.points(
-                Points::new(vec![Self::project_raw(data.node_position(index), rx, ry)])
-                    .color(super::on_primary_color(ui.ctx()))
-                    .radius(2.0),
-            );
-        }
-
-        hover_response
-    }
 
     fn plot_frame_optimized(
         &self, 
@@ -1333,24 +1375,76 @@ impl Page {
             let p3 = projected_nodes[indices[3]];
 
             let color = if is_broken {
-                Color32::from_rgba_unmultiplied(180, 0, 0, 120)
+                // Broken elements: animated pulsing red
+                let t = ui.ctx().input(|i| i.time) as f32;
+                let pulse = (t * 3.0).sin() * 0.5 + 0.5;
+                let alpha = (80.0 + pulse * 60.0) as u8;
+                egui::Color32::from_rgba_unmultiplied(220, 30, 30, alpha)
             } else {
                 let stress = *element.stress().index(self.stress_tensor_component);
                 let t = if stress_range == 0.0 { 1.0 } else { (max_stress - stress) / stress_range };
-                Hsva {
+
+                // Base hue from stress (blue=low, red=high)
+                let base_hsv = Hsva {
                     h: egui::lerp(0.0..=(2.0 / 3.0), t),
-                    s: 1.0,
+                    s: 0.9,
                     v: 1.0,
                     a: 1.0,
-                }.into()
+                };
+                let base: egui::Color32 = base_hsv.into();
+
+                // Depth-based ambient occlusion: compute average z of element in world space
+                let z0 = data.node_position(indices[0])[2];
+                let z1 = data.node_position(indices[1])[2];
+                let z2 = data.node_position(indices[2])[2];
+                let z3 = data.node_position(indices[3])[2];
+                let avg_z = (z0 + z1 + z2 + z3) / 4.0;
+
+                // Rotate z by current view angle to get view-space depth
+                let (_sy, cy) = self.rotation_y.sin_cos();
+                let view_z = avg_z * cy; // simplified depth in view space
+
+                let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.55, 1.0);
+
+                let brightness = depth_factor; // we skip face lighting since we cull backfaces
+
+                let [r, g, b, a] = base.to_array();
+                egui::Color32::from_rgba_unmultiplied(
+                    (r as f32 * brightness) as u8,
+                    (g as f32 * brightness) as u8,
+                    (b as f32 * brightness) as u8,
+                    a,
+                )
             };
 
-            ui.polygon(
-                Polygon::new(vec![p0, p1, p2, p3])
-                    .stroke(Stroke::new(if is_broken { 0.5 } else { 0.35 }, 
-                                       if is_broken { Color32::DARK_RED } else { super::on_primary_color(ui.ctx()) }))
-                    .fill_color(color),
-            );
+            let faces = [
+                [p0, p1, p2],
+                [p0, p2, p3],
+                [p0, p3, p1],
+                [p1, p3, p2],
+            ];
+
+            let stroke = Stroke::new(if is_broken { 0.5 } else { 0.35 }, 
+                                     if is_broken { Color32::DARK_RED } else { super::on_primary_color(ui.ctx()) });
+
+            for face in faces {
+                let edge1_x = face[1][0] - face[0][0];
+                let edge1_y = face[1][1] - face[0][1];
+                let edge2_x = face[2][0] - face[0][0];
+                let edge2_y = face[2][1] - face[0][1];
+                let normal_z = edge1_x * edge2_y - edge1_y * edge2_x;
+
+                // Draw only the faces with positive projected area.
+                // Because a tetrahedron is a closed surface, exactly 1 or 2 faces 
+                // will have positive area, forming the exact convex 2D silhouette.
+                if normal_z > 0.0 {
+                    ui.polygon(
+                        Polygon::new(face.to_vec())
+                            .stroke(stroke)
+                            .fill_color(color),
+                    );
+                }
+            }
 
             if let Some(coords) = pointer_coords {
                 if matches!(hover_result, FramePlotHoverResponse::Noop) {

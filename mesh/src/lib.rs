@@ -111,15 +111,40 @@ impl Mesh {
         num_points: u32,
         size_bound_override: Option<f64>,
         thickness: f64,
+        primitive: Option<&cgal::PolygonSetInputKind>,
         mut state_callback: Callback,
     ) -> Result<Self, String> {
         state_callback.invoke(State::Init);
+
+        if let Some(primitive) = primitive {
+            match primitive {
+                cgal::PolygonSetInputKind::Sphere { center, radius } => {
+                    let r = f64::from(&cgal::num::Algebraic::from(radius));
+                    return Self::generate_sphere(center, r, num_points, size_bound_override, state_callback);
+                }
+                cgal::PolygonSetInputKind::Cone { center, radius, height } => {
+                    let r = f64::from(&cgal::num::Algebraic::from(radius));
+                    let h = f64::from(&cgal::num::Algebraic::from(height));
+                    return Self::generate_cone(center, r, h, num_points, size_bound_override, state_callback);
+                }
+                _ => {}
+            }
+        }
+
         let num_points = num_points as f64;
         let total_perimeter: f64 = polygon
             .boundaries_iter()
             .map(|(_, curve)| curve.length())
             .sum();
+        
+        if total_perimeter <= 0.0 {
+            return Err(String::from("Polygon has zero perimeter. Cannot generate mesh."));
+        }
+
         let size_bound = size_bound_override.unwrap_or(total_perimeter / num_points);
+        if !size_bound.is_finite() || size_bound <= 0.0 {
+             return Err(String::from("Invalid size bound calculated. Check your point count."));
+        }
 
         state_callback.invoke(State::GeneratingConstraints);
 
@@ -158,23 +183,27 @@ impl Mesh {
 
         state_callback.invoke(State::FindingSmallestEdge);
 
-        let smallest_side_length = triangulation_data
-            .faces()
-            .par_iter()
-            .map(|face| {
-                let ith_point = |i: usize| triangulation_data.vertices()[i].point();
-                face.0
-                    .into_iter()
-                    .cycle()
-                    .map(ith_point)
-                    .zip(face.0.into_iter().skip(1).cycle().map(ith_point))
-                    .take(face.0.len())
-                    .map(|(p, q)| (p - q).magnitude_squared())
-                    .reduce(f32::min)
-                    .unwrap_or_else(|| panic!("Mesh should not have any invalid vertex points"))
-            })
-            .reduce(|| f32::MAX, f32::min)
-            .sqrt() as f64;
+        let smallest_side_length = if triangulation_data.faces().is_empty() {
+            0.0
+        } else {
+            triangulation_data
+                .faces()
+                .par_iter()
+                .map(|face| {
+                    let ith_point = |i: usize| triangulation_data.vertices()[i].point();
+                    face.0
+                        .into_iter()
+                        .cycle()
+                        .map(ith_point)
+                        .zip(face.0.into_iter().skip(1).cycle().map(ith_point))
+                        .take(face.0.len())
+                        .map(|(p, q)| (p - q).magnitude_squared())
+                        .reduce(f32::min)
+                        .unwrap_or(f32::MAX)
+                })
+                .reduce(|| f32::MAX, f32::min)
+                .sqrt() as f64
+        };
 
         let constraints = constraints.into_boxed_slice();
 
@@ -260,6 +289,131 @@ fn generate_associative_data(
     (point_id_map, boundary_point_map)
 }
 
+impl Mesh {
+    fn generate_sphere(
+        center: &cgal::RationalPoint,
+        radius: f64,
+        num_points: u32,
+        size_bound_override: Option<f64>,
+        mut state_callback: Callback,
+    ) -> Result<Self, String> {
+        state_callback.invoke(State::GeneratingConstraints);
+        let cx = f64::from(&cgal::num::Algebraic::from(&center.x));
+        let cy = f64::from(&cgal::num::Algebraic::from(&center.y));
+        let center = Vector3::new(cx, cy, radius); // Center in 3D (z=radius)
+        
+        let mut point_cloud = Vec::with_capacity(num_points as usize);
+        let n = num_points as f64;
+        let phi = std::f64::consts::PI * (5.0f64.sqrt() - 1.0); // golden angle in radians
+
+        for i in 0..num_points {
+            let y = 1.0 - (i as f64 / (n - 1.0)) * 2.0; // y goes from 1 to -1
+            let r = (1.0 - y * y).sqrt(); // radius at y
+
+            let theta = phi * i as f64; // golden angle increment
+
+            let x = theta.cos() * r;
+            let z = theta.sin() * r;
+
+            point_cloud.push(center + Vector3::new(x * radius, y * radius, z * radius));
+        }
+
+        let size_bound = size_bound_override.unwrap_or(4.0 * std::f64::consts::PI * radius * radius / (num_points as f64));
+        Self::triangulate_and_build(point_cloud, size_bound, state_callback)
+    }
+
+    fn generate_cone(
+        center: &cgal::RationalPoint,
+        radius: f64,
+        height: f64,
+        num_points: u32,
+        size_bound_override: Option<f64>,
+        mut state_callback: Callback,
+    ) -> Result<Self, String> {
+        state_callback.invoke(State::GeneratingConstraints);
+        let cx = f64::from(&cgal::num::Algebraic::from(&center.x));
+        let cy = f64::from(&cgal::num::Algebraic::from(&center.y));
+        let center_2d = Vector3::new(cx, cy, 0.0);
+        
+        let mut point_cloud = Vec::with_capacity(num_points as usize);
+        
+        // Point at the tip
+        point_cloud.push(center_2d + Vector3::new(0.0, 0.0, height));
+        
+        // Points on the base circle and surface
+        let num_base_points = (num_points as f64 * 0.5) as u32;
+        let num_surface_points = num_points - num_base_points - 1;
+        
+        for i in 0..num_base_points {
+            let angle = 2.0 * std::f64::consts::PI * (i as f64 / num_base_points as f64);
+            point_cloud.push(center_2d + Vector3::new(angle.cos() * radius, angle.sin() * radius, 0.0));
+        }
+        
+        // Layers for surface points
+        let num_layers = (num_surface_points as f64).sqrt() as u32;
+        if num_layers > 0 {
+            let points_per_layer = num_surface_points / num_layers;
+            for l in 1..=num_layers {
+                let h_frac = l as f64 / (num_layers as f64 + 1.0);
+                let h = height * h_frac;
+                let r = radius * (1.0 - h_frac);
+                for i in 0..points_per_layer {
+                    let angle = 2.0 * std::f64::consts::PI * (i as f64 / points_per_layer as f64);
+                    point_cloud.push(center_2d + Vector3::new(angle.cos() * r, angle.sin() * r, h));
+                }
+            }
+        }
+
+        let size_bound = size_bound_override.unwrap_or(radius * 2.0 / 10.0); // Heuristic
+        Self::triangulate_and_build(point_cloud, size_bound, state_callback)
+    }
+
+    fn triangulate_and_build(
+        point_cloud: Vec<Vector3<f64>>,
+        size_bound: f64,
+        mut state_callback: Callback,
+    ) -> Result<Self, String> {
+        state_callback.invoke(State::Triangulating);
+        let triangulation_data = triangulation::triangulate(&point_cloud, 10.0, size_bound)?;
+
+        state_callback.invoke(State::GeneratingAssociativeData);
+        let point_id_map = PointIdxToIdsMap::default();
+        let boundary_point_map = BoundaryIdToCountMap::default();
+
+        state_callback.invoke(State::FindingSmallestEdge);
+        let smallest_side_length = if triangulation_data.faces().is_empty() {
+            0.0
+        } else {
+            triangulation_data
+                .faces()
+                .par_iter()
+                .map(|face| {
+                    let ith_point = |i: usize| triangulation_data.vertices()[i].point();
+                    face.0
+                        .into_iter()
+                        .cycle()
+                        .map(ith_point)
+                        .zip(face.0.into_iter().skip(1).cycle().map(ith_point))
+                        .take(face.0.len())
+                        .map(|(p, q)| (p - q).magnitude_squared())
+                        .reduce(f32::min)
+                        .unwrap_or(f32::MAX)
+                })
+                .reduce(|| f32::MAX, f32::min)
+                .sqrt() as f64
+        };
+
+        state_callback.invoke(State::Done);
+        Ok(Self {
+            triangulation_data,
+            constraints: Box::new([]),
+            point_id_map,
+            boundary_point_map,
+            smallest_side_length,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Callback, Mesh, State};
@@ -325,6 +479,7 @@ mod tests {
             &polygon_set.polygon_with_holes()[0],
             num_points,
             None,
+            1.0,
             Callback::from(|state| states.push(state))
         )
         .is_ok());

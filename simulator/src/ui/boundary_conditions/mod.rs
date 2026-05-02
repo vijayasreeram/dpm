@@ -184,8 +184,18 @@ impl Page {
             .inner
         };
 
+        let glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(18, 18, 26, 220)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 180)
+        };
+
         let response = bottom_panel::show("boundary_conditions_bottom_panel", ui, |ui| {
-            bottom_panel_contents(ui, self.configurator)
+            ui.horizontal(|ui| {
+                super::premium::status_dot(ui, false);
+                ui.add_space(4.0);
+                bottom_panel_contents(ui, self.configurator)
+            }).inner
         });
 
         self.configurator = match response.inner {
@@ -195,7 +205,26 @@ impl Page {
             }
         };
 
+        // Smooth slide-in on first render
+        let sidebar_anim = ui.ctx().animate_bool_with_time(
+            egui::Id::new("bc_sidebar_anim"), true, 0.3
+        );
+        let sidebar_width = egui::lerp(0.0..=280.0, sidebar_anim);
+
+        let side_glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(14, 14, 22, 215)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(250, 252, 255, 220)
+        };
+
         SidePanel::left("boundary_selection_panel")
+            .resizable(true)
+            .default_width(sidebar_width)
+            .min_width(sidebar_width.min(280.0))
+            .frame(egui::Frame::none()
+                .fill(side_glass_fill)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 25)))
+                .inner_margin(8.0))
             .show_inside(ui, |ui| self.add_boundary_list(ui));
         CentralPanel::default()
             .frame(Frame::default())
@@ -239,55 +268,50 @@ impl Page {
         ui.add_space(10.0);
         
         // --- Boundary Selection Card ---
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().faint_bg_color)
-            .rounding(8.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.strong("Select Boundary");
-                    ui.separator();
-                    ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        if let Some(id) = self.add_boundary_controls_from_polygon_set(ui) {
-                            self.boundary_state = Box::new(BoundaryState::new(id, &self.configurator));
-                        }
-                    });
+        super::premium::premium_card(ui, "🎯 Select Boundary", |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    if let Some(id) = self.add_boundary_controls_from_polygon_set(ui) {
+                        self.boundary_state = Box::new(BoundaryState::new(id, &self.configurator));
+                    }
                 });
             });
+        });
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         // --- Boundary Condition Card ---
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().faint_bg_color)
-            .rounding(8.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.strong("Condition Settings");
-                    ui.separator();
-                    let conditions = self
-                        .configurator
-                        .get_condition(&self.boundary_state.id)
-                        .expect("Each id should have conditions mapped");
-                    
-                    ui.horizontal(|ui| {
-                        ui.label(format!("ID: {}", *self.boundary_state.id.curve_id() + 1));
-                        let resp = ui.add(egui::Button::new("➕ Set Conditions").fill(ui.visuals().selection.bg_fill));
-                        if resp.clicked() {
-                            self.dialog_state = Some(Box::new(conditions.into()));
-                        }
-                    });
-
-                    ui.add_space(5.0);
-                    ui.label(match conditions {
-                        BoundaryCondition::Free => "Status: ⚪ Free (No constraints)",
-                        BoundaryCondition::Force(_) => "Status: 🟢 Force Applied",
-                        BoundaryCondition::Displacement(_) => "Status: 🟣 Displacement Fixed",
-                    });
-                    self.add_split_controls(ui);
+        super::premium::premium_card(ui, "⚙ Condition Settings", |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                let conditions = self
+                    .configurator
+                    .get_condition(&self.boundary_state.id)
+                    .expect("Each id should have conditions mapped");
+                
+                ui.horizontal(|ui| {
+                    ui.label(format!("ID: {}", *self.boundary_state.id.curve_id() + 1));
+                    let resp = ui.add(egui::Button::new("➕ Set Conditions").fill(ui.visuals().selection.bg_fill).rounding(egui::Rounding::same(6.0)));
+                    if resp.clicked() {
+                        self.dialog_state = Some(Box::new(conditions.into()));
+                    }
                 });
+
+                ui.add_space(8.0);
+                ui.label(match conditions {
+                    BoundaryCondition::Free => egui::RichText::new("⚪ Free (No constraints)").small(),
+                    BoundaryCondition::Force(_) => egui::RichText::new("🟢 Force Applied").small().color(egui::Color32::GREEN),
+                    BoundaryCondition::Displacement(_) => egui::RichText::new("🟣 Displacement Fixed").small().color(VIOLET),
+                });
+                
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                
+                self.add_split_controls(ui);
             });
+        });
     }
 
     #[must_use]

@@ -126,19 +126,37 @@ fn project_label<H, const N: usize>(
     text: impl Into<WidgetText>,
     buttons: [LabelButton; N],
 ) -> LabelResponse<H, N> {
-    ui.horizontal(|ui| LabelResponse {
+    let text: WidgetText = text.into();
+    let mut selected = false;
+    let mut button_responses = Vec::new();
+
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        let icon = if is_selected { "🔹" } else { "📁" };
+        ui.label(icon);
+        
+        let response = ui.selectable_label(is_selected, text);
+        selected = response.clicked();
+        
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for button in buttons {
+                let btn_resp = ui.small_button(button.symbol())
+                    .on_hover_text(button.as_ref());
+                button_responses.push((button, btn_resp.clicked()));
+            }
+        });
+    });
+
+    let mut buttons_final = [(LabelButton::Save, false); N];
+    for (i, (b, c)) in button_responses.into_iter().rev().enumerate() {
+        buttons_final[i] = (b, c);
+    }
+
+    LabelResponse {
         project_handle,
-        selected: ui.selectable_label(is_selected, text).clicked(),
-        buttons: buttons.map(|button| {
-            (
-                button,
-                ui.button(button.symbol())
-                    .on_hover_text(button.as_ref())
-                    .clicked(),
-            )
-        }),
-    })
-    .inner
+        selected,
+        buttons: buttons_final,
+    }
 }
 
 macro_rules! delete_project {
@@ -193,47 +211,70 @@ impl App {
             Theme::Dark => Visuals::dark(),
         };
 
-        // Modern sleek UI styling overrides
-        let accent_color = egui::Color32::from_rgb(99, 102, 241); // Indigo 500
+        // --- Custom Color Palette ---
+        let accent_color = egui::Color32::from_rgb(79, 70, 229); // Indigo 600
+        let _bg_dark = egui::Color32::from_rgb(12, 12, 14);
+        let _panel_dark = egui::Color32::from_rgb(18, 18, 22);
+        let _surface_dark = egui::Color32::from_rgb(24, 24, 28);
         
         if self.theme == Theme::Dark {
-            visuals.window_fill = egui::Color32::from_rgb(24, 24, 27); // Zinc 900
-            visuals.panel_fill = egui::Color32::from_rgb(15, 15, 17); // Zinc 950
-            visuals.faint_bg_color = egui::Color32::from_rgb(39, 39, 42); // Zinc 800
-            visuals.extreme_bg_color = egui::Color32::from_rgb(9, 9, 11); // Blackish
+            // Deep cosmic black with a very subtle indigo undertone
+            visuals.window_fill        = egui::Color32::from_rgb(10, 10, 16);
+            visuals.panel_fill         = egui::Color32::from_rgb(8, 8, 14);
+            visuals.faint_bg_color     = egui::Color32::from_rgb(18, 18, 28);
+            visuals.extreme_bg_color   = egui::Color32::from_rgb(4, 4, 8);
+            visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(16, 16, 24);
+            visuals.widgets.inactive.bg_fill       = egui::Color32::from_rgb(22, 22, 32);
+            visuals.widgets.hovered.bg_fill        = egui::Color32::from_rgb(32, 30, 48);
+            visuals.widgets.active.bg_fill         = egui::Color32::from_rgb(44, 40, 64);
         } else {
-            visuals.window_fill = egui::Color32::from_rgb(255, 255, 255);
-            visuals.panel_fill = egui::Color32::from_rgb(244, 244, 245); // Zinc 100
+            visuals.window_fill = egui::Color32::WHITE;
+            visuals.panel_fill  = egui::Color32::from_rgb(246, 248, 252); // Slate 50 with blue tint
+            visuals.faint_bg_color = egui::Color32::from_rgb(238, 242, 250); // Slate 100 blue
         }
 
-        visuals.selection.bg_fill = accent_color;
-        
-        visuals.window_rounding = egui::Rounding::same(12.0);
-        visuals.menu_rounding = egui::Rounding::same(8.0);
-        
-        let rounding = egui::Rounding::same(6.0);
-        visuals.widgets.noninteractive.rounding = rounding;
-        visuals.widgets.inactive.rounding = rounding;
-        visuals.widgets.hovered.rounding = rounding;
-        visuals.widgets.active.rounding = rounding;
-        visuals.widgets.open.rounding = rounding;
+        visuals.selection.bg_fill = accent_color.linear_multiply(0.8);
 
-        visuals.window_stroke = egui::Stroke::new(1.0, visuals.faint_bg_color);
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        
+        // --- Rounding & Spacing ---
+        let rounding_val = 10.0;
+        visuals.window_rounding = egui::Rounding::same(rounding_val);
+        visuals.menu_rounding   = egui::Rounding::same(rounding_val - 2.0);
+
+        let widget_rounding = egui::Rounding::same(8.0);
+        visuals.widgets.noninteractive.rounding = widget_rounding;
+        visuals.widgets.inactive.rounding       = widget_rounding;
+        visuals.widgets.hovered.rounding        = widget_rounding;
+        visuals.widgets.active.rounding         = widget_rounding;
+        visuals.widgets.open.rounding           = widget_rounding;
+
+        // --- Strokes & Shadows ---
+        visuals.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 40));
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 20));
+        visuals.widgets.hovered.bg_stroke  = egui::Stroke::new(1.5, accent_color);
+
         visuals.window_shadow = egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 8.0),
-            blur: 16.0,
-            spread: 0.0,
-            color: egui::Color32::from_rgba_premultiplied(0, 0, 0, if self.theme == Theme::Dark { 160 } else { 20 }),
+            offset: egui::vec2(0.0, 20.0),
+            blur: 48.0,
+            spread: -8.0,
+            color: egui::Color32::from_rgba_premultiplied(
+                0, 0, 0, if self.theme == Theme::Dark { 200 } else { 30 }
+            ),
         };
 
         ctx.set_visuals(visuals);
 
         let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(10.0, 10.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.window_margin = egui::Margin::same(16.0);
+        style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+        style.spacing.button_padding = egui::vec2(14.0, 8.0);
+        style.spacing.window_margin = egui::Margin::same(20.0);
+        style.spacing.interact_size.y = 24.0;
+        
+        // --- Typography ---
+        // Increase default font size slightly for readability
+        for font_id in style.text_styles.values_mut() {
+            font_id.size += 1.0;
+        }
+        
         ctx.set_style(style);
     }
 
@@ -556,20 +597,37 @@ impl App {
 
     fn add_projects(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label("Projects");
-            if ui
-                .button(unicode_symbols::REFRESH)
-                .on_hover_text("Reload Workspace")
-                .clicked()
-            {
-                self.refresh_workspace();
+            ui.label(egui::RichText::new("WORKSPACE").small().strong().weak());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(unicode_symbols::REFRESH).clicked() {
+                    self.refresh_workspace();
+                }
+            });
+        });
+        
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(4.0);
+            
+            if self.project_manager.has_untitled_projects() {
+                egui::CollapsingHeader::new("Untitled")
+                    .default_open(true)
+                    .show(ui, |ui| self.add_untitled_projects(ui));
+            }
+
+            if self.project_manager.has_open_projects() {
+                egui::CollapsingHeader::new("Open Projects")
+                    .default_open(true)
+                    .show(ui, |ui| self.add_open_projects(ui));
+            }
+
+            if self.project_manager.has_closed_projects() {
+                egui::CollapsingHeader::new("Recent")
+                    .default_open(false)
+                    .show(ui, |ui| self.add_closed_projects(ui));
             }
         });
-        ui.separator();
-        self.add_untitled_projects(ui);
-        self.add_open_projects(ui);
-        self.add_closed_projects(ui);
     }
 
     fn add_untitled_projects(&mut self, ui: &mut Ui) {
@@ -690,23 +748,82 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn add_welcome(&self, ui: &mut Ui) {
+    fn add_welcome(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
-        ui.vertical_centered_justified(|ui| {
-            ui.add_space(3.0 * ui.max_rect().height() / 10.0);
+        let mut action = None;
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.max_rect().height() / 6.0);
+            
+            // --- Hero Section ---
             ui.add(
                 Image::new(egui::include_image!("../assets/simulator-icon.svg"))
-                    .tint(ui.visuals().text_color())
+                    .tint(egui::Color32::from_rgb(99, 102, 241)) // Indigo 500
                     .maintain_aspect_ratio(true)
-                    .max_width(160.0),
+                    .max_width(120.0),
             );
-            let mut shortcut_info = |info: &str, shortcut| {
-                ui.heading(format!("{info} - {}", ui.ctx().format_shortcut(&shortcut)));
-            };
-            shortcut_info("Create a new project", NEW_PROJECT_SHORTCUT);
-            shortcut_info("Open an existing project", OPEN_PROJECT_SHORTCUT);
-            shortcut_info("Choose a workspace", OPEN_WORKSPACE_SHORTCUT);
+            
+            ui.add_space(24.0);
+            ui.label(egui::RichText::new("3D DPM Simulator").strong().size(32.0));
+            ui.label(egui::RichText::new("Discrete Particle Method & Continuum Interaction Engine").weak().size(16.0));
+            
+            ui.add_space(48.0);
+            
+            // --- Quick Actions ---
+            ui.columns(3, |columns| {
+                if self.welcome_card(&mut columns[0], "➕", "New Project", "Start a fresh simulation").clicked() {
+                    action = Some("new");
+                }
+                if self.welcome_card(&mut columns[1], "📂", "Open Project", "Load existing .dpm file").clicked() {
+                    action = Some("open");
+                }
+                if self.welcome_card(&mut columns[2], "🏠", "Workspace", "Set your working directory").clicked() {
+                    action = Some("workspace");
+                }
+            });
+
+            ui.add_space(60.0);
+            ui.label(egui::RichText::new("Press Ctrl+N to get started immediately").small().weak());
         });
+
+        match action {
+            Some("new") => self.create_untitled_project(),
+            Some("open") => self.open_project(),
+            Some("workspace") => self.open_workspace(),
+            _ => {}
+        }
+    }
+
+    fn welcome_card(&self, ui: &mut Ui, icon: &str, title: &str, subtitle: &str) -> egui::Response {
+        let card_width = 180.0;
+        let card_height = 140.0;
+        
+        let (rect, response) = ui.allocate_at_least(egui::vec2(card_width, card_height), egui::Sense::click());
+        
+        if ui.is_rect_visible(rect) {
+            let visuals = ui.style().interact(&response);
+            let fill = if response.hovered() {
+                ui.visuals().widgets.hovered.bg_fill
+            } else {
+                ui.visuals().widgets.noninteractive.bg_fill
+            };
+            
+            ui.painter().rect(
+                rect,
+                12.0,
+                fill,
+                egui::Stroke::new(1.0, visuals.bg_stroke.color)
+            );
+            
+            let mut child_ui = ui.child_ui(rect.shrink(16.0), egui::Layout::top_down(egui::Align::Center));
+            child_ui.label(egui::RichText::new(icon).size(32.0));
+            child_ui.add_space(8.0);
+            child_ui.label(egui::RichText::new(title).strong().size(16.0));
+            child_ui.add_space(4.0);
+            child_ui.label(egui::RichText::new(subtitle).small().weak());
+        }
+        
+        response
     }
 
     fn close_open_project(&mut self, handle: &OpenHandle) {

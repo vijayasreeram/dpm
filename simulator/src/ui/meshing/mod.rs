@@ -10,7 +10,7 @@ use crate::model::{
     state_channel::{self, Receiver, STReceiver, Sender},
 };
 use cgal::triangulation;
-use egui::{CentralPanel, Color32, Frame, Ui};
+use egui::{CentralPanel, Color32, Frame, Rounding, Ui};
 use egui_plot::{Line, PlotUi, Points, Polygon};
 use mesh::{Constraint, Mesh};
 use nalgebra::Vector3;
@@ -35,6 +35,7 @@ pub struct Page {
     needs_reset: bool,
     auto_rotate: bool,
     run_simulation_clicked: bool,
+    sidebar_anim: f32,
 }
 
 #[derive(Debug)]
@@ -71,7 +72,7 @@ impl Page {
     fn with_mesh_generator(
         mesh_generator: impl FnOnce(Sender<State>, Sender<String>) -> MeshGenerator<ContextWrapper>,
     ) -> Self {
-        let (state_sender, state_receiver) = state_channel::same_type_with_default(5);
+        let (state_sender, state_receiver) = state_channel::same_type_with_default(32);
         let (error_sender, error_receiver) = state_channel::with_default(1);
         Self {
             mesh_generator: mesh_generator(state_sender, error_sender),
@@ -90,6 +91,7 @@ impl Page {
             needs_reset: true,
             auto_rotate: false,
             run_simulation_clicked: false,
+            sidebar_anim: 1.0,
         }
     }
 
@@ -136,12 +138,13 @@ impl Page {
     pub fn add_contents(mut self, ui: &mut Ui) -> Response {
         puffin::profile_function!();
         self.mesh_generator.set_refresh_token(ui.ctx());
-        self.state_receiver
-            .update()
-            .expect("Sender should not be dropped");
-        self.error_receiver
-            .update()
-            .expect("Sender should not be dropped");
+        if self.state_receiver.update().is_err() {
+            // Worker thread died, show error if not already handled
+            if self.error_receiver.data.is_none() {
+                 self.error_receiver.data = Some(String::from("Meshing worker thread disconnected unexpectedly."));
+            }
+        }
+        let _ = self.error_receiver.update();
 
         bottom_panel::show("meshing_bottom_panel", ui, |ui| self.add_bottom_panel(ui));
 
@@ -244,30 +247,66 @@ impl Page {
             let stroke_color = super::on_primary_color(ui.ctx());
             if self.show_wireframe_only {
                 data.edges().iter().for_each(|pair| {
+                    if self.slice_enabled {
+                        let p1_z = data.vertices()[pair.0].point().z;
+                        let p2_z = data.vertices()[pair.1].point().z;
+                        if p1_z < self.slice_z && p2_z < self.slice_z { return; }
+                    }
                     ui.line(Line::new(vec![projected_vertices[pair.0], projected_vertices[pair.1]])
                         .color(stroke_color).width(0.5));
                 });
             } else {
+                let (_sy, cy) = self.rotation_y.sin_cos();
                 data.faces().iter().for_each(|face| {
-                    if self.slice_enabled {
-                        let center_z = face.0.iter().map(|i| data.vertices()[*i].point().z).sum::<f32>() / 4.0;
-                        if center_z < self.slice_z { return; }
-                    }
+                    let center_z = face.0.iter().map(|i| data.vertices()[*i].point().z).sum::<f32>() / face.0.len() as f32;
+                    if self.slice_enabled && center_z < self.slice_z { return; }
+                    
                     let points: Vec<[f64; 2]> = face.0.iter().map(|&i| projected_vertices[i]).collect();
+                    
+                    // Rotate z by current view angle to get view-space depth
+                    let view_z = center_z * cy; 
+                    let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.4, 1.0);
+                    
+                    let base_color = Color32::from_rgba_unmultiplied(100, 100, 255, 60);
+                    let [r, g, b, a] = base_color.to_array();
+                    let shaded_color = Color32::from_rgba_unmultiplied(
+                        (r as f32 * depth_factor) as u8,
+                        (g as f32 * depth_factor) as u8,
+                        (b as f32 * depth_factor) as u8,
+                        a,
+                    );
+                    
                     ui.polygon(Polygon::new(points)
-                        .stroke(egui::Stroke::new(0.5, stroke_color))
-                        .fill_color(Color32::from_rgba_unmultiplied(100, 100, 255, 50)));
+                        .stroke(egui::Stroke::new(0.5, stroke_color.linear_multiply(depth_factor)))
+                        .fill_color(shaded_color));
                 });
             }
-            return;
         }
 
         if self.show_interior_points {
-            let interior: Vec<[f64; 2]> = data.vertices().iter().enumerate()
-                .filter(|(i, _)| mesh.point_id_map().contains_key(i))
-                .map(|(i, _)| projected_vertices[i])
-                .collect();
-            ui.points(Points::new(interior).radius(1.0).color(super::on_primary_color(ui.ctx())));
+            let (_sy, cy) = self.rotation_y.sin_cos();
+            data.vertices().iter().enumerate()
+                .filter(|(_i, v)| {
+                    if self.slice_enabled && v.point().z < self.slice_z { return false; }
+                    true
+                })
+                .for_each(|(i, v)| {
+                    let p = projected_vertices[i];
+                    let view_z = v.point().z * cy;
+                    let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.4, 1.0);
+                    
+                    let base_color = Color32::from_rgb(255, 165, 0);
+                    let [r, g, b, _] = base_color.to_array();
+                    let shaded_color = Color32::from_rgb(
+                        (r as f32 * depth_factor) as u8,
+                        (g as f32 * depth_factor) as u8,
+                        (b as f32 * depth_factor) as u8,
+                    );
+                    
+                    ui.points(Points::new(vec![p])
+                        .radius(1.5)
+                        .color(shaded_color));
+                });
         }
 
         if self.show_constraints {
@@ -275,13 +314,21 @@ impl Page {
             mesh.constraints().iter().for_each(|(_, constraint)| {
                 match constraint {
                     Constraint::Line(arr) => {
+                        if self.slice_enabled && (arr[0].z as f32) < self.slice_z && (arr[1].z as f32) < self.slice_z {
+                            return;
+                        }
                         let p1 = projector.project([arr[0].x as f32, arr[0].y as f32, arr[0].z as f32]);
                         let p2 = projector.project([arr[1].x as f32, arr[1].y as f32, arr[1].z as f32]);
-                        ui.line(Line::new(vec![p1, p2]).color(Color32::GREEN).width(1.0));
+                        ui.line(Line::new(vec![p1, p2]).color(Color32::GREEN).width(1.2));
                     }
                     Constraint::PolyLine(points) => {
-                        let projected: Vec<[f64; 2]> = points.iter().map(|p| projector.project([p[0].x as f32, p[0].y as f32, p[0].z as f32])).collect();
-                        ui.line(Line::new(projected).color(Color32::GREEN).width(1.0));
+                        let projected: Vec<[f64; 2]> = points.iter()
+                            .filter(|p| !self.slice_enabled || (p[0].z as f32) >= self.slice_z)
+                            .map(|p| projector.project([p[0].x as f32, p[0].y as f32, p[0].z as f32]))
+                            .collect();
+                        if !projected.is_empty() {
+                            ui.line(Line::new(projected).color(Color32::GREEN).width(1.2));
+                        }
                     }
                 }
             });
@@ -291,13 +338,25 @@ impl Page {
     fn add_bottom_panel(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
         let state = self.state_receiver.data.clone();
+        let is_generating = matches!(state, State::GeneratingMesh(_));
+
+        let glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(18, 18, 26, 220)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 180)
+        };
 
         ui.add_space(5.0);
-        egui::Frame::group(ui.style())
-            .fill(ui.visuals().faint_bg_color)
-            .rounding(8.0)
+        egui::Frame::none()
+            .fill(glass_fill)
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 30)))
+            .rounding(10.0)
+            .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    super::premium::status_dot(ui, is_generating);
+                    ui.add_space(4.0);
+                    
                     match &state {
                         State::Idle => {
                             ui.label("Waiting for configuration...");
@@ -310,13 +369,16 @@ impl Page {
                         }
                         State::Mesh(_) => {
                             self.add_regen_button_and_viewmode_toggles(ui);
-                            let resp = ui.add(
-                                egui::Button::new("Next: Physics & Simulation ➡")
-                                    .fill(ui.visuals().selection.bg_fill)
-                            ).on_hover_text("Proceed to configure physics properties and run the simulation");
-                            if resp.clicked() {
-                                self.run_simulation_clicked = true;
-                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let resp = ui.add(
+                                    egui::Button::new("Next: Physics & Simulation ➡")
+                                        .fill(ui.visuals().selection.bg_fill)
+                                        .rounding(Rounding::same(6.0))
+                                ).on_hover_text("Proceed to configure physics properties and run the simulation");
+                                if resp.clicked() {
+                                    self.run_simulation_clicked = true;
+                                }
+                            });
                         }
                     }
                 });
@@ -339,14 +401,13 @@ impl Page {
             self.rotation_y = 0.5;
             self.needs_reset = true;
         }
-        if self.hide_mesh {
-            ui.checkbox(&mut self.show_constraints, "Show constraints");
-            ui.checkbox(&mut self.show_interior_points, "Show interior points");
-        } else {
+        ui.checkbox(&mut self.show_constraints, "Show constraints");
+        ui.checkbox(&mut self.show_interior_points, "Show particles");
+        if !self.hide_mesh {
             ui.checkbox(&mut self.show_wireframe_only, "Show wireframe only");
             ui.checkbox(&mut self.slice_enabled, "Enable Z-Slice");
             if self.slice_enabled {
-                ui.add(egui::Slider::new(&mut self.slice_z, -10.0..=10.0).text("Z"));
+                ui.add(egui::Slider::new(&mut self.slice_z, -20.0..=20.0).text("Z"));
             }
         }
         ui.checkbox(&mut self.auto_rotate, "Auto-Rotate 360°");
@@ -392,19 +453,55 @@ impl Page {
         }
     }
     fn add_physics_preview_sidebar(&self, ui: &mut Ui) {
+        puffin::profile_function!();
+        
+        // Smooth slide-in on first render
+        let sidebar_anim = ui.ctx().animate_bool_with_time(
+            egui::Id::new("meshing_sidebar_anim"), true, 0.3
+        );
+        let sidebar_width = egui::lerp(0.0..=280.0, sidebar_anim);
+
+        let glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(14, 14, 22, 215)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(250, 252, 255, 220)
+        };
+
         egui::SidePanel::left("meshing_physics_preview")
             .resizable(true)
-            .default_width(200.0)
+            .default_width(sidebar_width)
+            .min_width(sidebar_width.min(280.0))
+            .frame(egui::Frame::none()
+                .fill(glass_fill)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 25)))
+                .inner_margin(8.0))
             .show_inside(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.add_space(5.0);
-                    ui.strong("Physics & Material");
-                    ui.separator();
-                    ui.label("Current state: Mesh Generation.");
-                    ui.add_space(10.0);
-                    ui.label("ℹ Material properties (Steel, Concrete, etc.) are configured in the next 'Simulation' step.");
-                    ui.add_space(10.0);
-                    ui.label("The object will then be simulated using those physical properties.");
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(8.0);
+                    super::premium::premium_card(ui, "🧬 Physics & Material", |ui| {
+                        ui.vertical(|ui| {
+                            ui.label("Current state: Mesh Generation.");
+                            ui.add_space(10.0);
+                            ui.label("ℹ Material properties (Steel, Concrete, etc.) are configured in the next 'Simulation' step.");
+                            ui.add_space(10.0);
+                            ui.label("The object will then be simulated using those physical properties.");
+                        });
+                    });
+
+                    ui.add_space(20.0);
+                    super::premium::premium_card(ui, "🎮 Viewport", |ui| {
+                        ui.vertical_centered_justified(|ui| {
+                            if ui.button("⟳ Reset Camera View").clicked() {
+                                // Handled in reset view button in bottom panel too
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.small("🖱 Rotate: Right-click + Drag");
+                            ui.small("🔍 Zoom: Ctrl + Scroll");
+                            ui.small("✋ Pan: Left-click + Drag");
+                        });
+                    });
                 });
             });
     }

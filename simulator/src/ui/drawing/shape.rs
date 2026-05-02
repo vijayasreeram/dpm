@@ -7,4 +7,8 @@ pub enum Shape {
     Polygon,
     Circle,
     Ellipse,
+    Cube,
+    Cuboid,
+    Cone,
+    Sphere,
 }

@@ -8,7 +8,7 @@ use crate::model::{
     state_channel::{self, Receiver, STReceiver},
 };
 use cgal::{PolygonSet, PolygonSetInput};
-use egui::{Align, Button, CentralPanel, Frame, Key, Modifiers, RadioButton, SidePanel, Ui};
+use egui::{Button, CentralPanel, Frame, Key, Modifiers, RadioButton, SidePanel, Ui, Rounding};
 use enum_map::EnumMap;
 use shape::Shape;
 use std::mem;
@@ -41,6 +41,7 @@ pub struct Page {
     state_receiver: STReceiver<State>,
     error_receiver: Receiver<String, Option<String>>,
     polygon_set: Option<(Uuid, PolygonSet)>,
+    sidebar_anim: f32,
 }
 
 impl Default for Page {
@@ -63,6 +64,7 @@ impl From<Data<WithShape>> for Page {
             state_receiver,
             error_receiver,
             polygon_set: None,
+            sidebar_anim: 1.0,
         }
     }
 }
@@ -143,26 +145,32 @@ impl Page {
             Noop(State),
         }
 
+        let is_processing = matches!(self.state_receiver.data, State::Processing);
+
         let response = bottom_panel::show("drawing_bottom_panel", ui, |ui| {
-            match mem::take(&mut self.state_receiver.data) {
-                State::Processing => BottomPanelResponse::Noop(State::Processing),
-                State::Generated(snapshot) => {
-                    let num_polygons = snapshot.num_polygons();
-                    let response = ui
-                        .add_enabled(num_polygons == 1, Button::new("Finish"))
-                        .on_hover_text("Click to move on to boundary conditions page.")
-                        .on_disabled_hover_text(if num_polygons == 0 {
-                            "Cannot finish without any shapes."
+            ui.horizontal(|ui| {
+                super::premium::status_dot(ui, is_processing);
+                ui.add_space(4.0);
+                
+                match mem::take(&mut self.state_receiver.data) {
+                    State::Processing => {
+                        ui.label("Processing shapes...");
+                        BottomPanelResponse::Noop(State::Processing)
+                    }
+                    State::Generated(snapshot) => {
+                        let num_polygons = snapshot.num_polygons();
+                        let response = ui
+                            .add_enabled(num_polygons == 1, Button::new("Finish ➡"))
+                            .on_hover_text("Click to move on to boundary conditions page.");
+                        if response.clicked() {
+                            BottomPanelResponse::SetBoundaryConditions(Data::from(snapshot))
                         } else {
-                            "There are disjoint polygons, remove or merge them to finish drawing."
-                        });
-                    if response.clicked() {
-                        BottomPanelResponse::SetBoundaryConditions(Data::from(snapshot))
-                    } else {
-                        BottomPanelResponse::Noop(State::Generated(snapshot))
+                            BottomPanelResponse::Noop(State::Generated(snapshot))
+                        }
                     }
                 }
-            }
+            })
+            .inner
         });
 
         match response.inner {
@@ -174,7 +182,29 @@ impl Page {
             }
         }
 
-        SidePanel::left("drawing_controls_panel").show_inside(ui, |ui| self.add_controls(ui));
+        // Smooth slide-in on first render
+        let sidebar_anim = ui.ctx().animate_bool_with_time(
+            egui::Id::new("drawing_sidebar_anim"), true, 0.3
+        );
+        let sidebar_width = egui::lerp(0.0..=240.0, sidebar_anim);
+
+        let side_glass_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(14, 14, 22, 215)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(250, 252, 255, 220)
+        };
+
+        SidePanel::left("drawing_controls_panel")
+            .resizable(true)
+            .default_width(sidebar_width)
+            .min_width(sidebar_width.min(240.0))
+            .frame(egui::Frame::none()
+                .fill(side_glass_fill)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 25)))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(8.0))
+            .show_inside(ui, |ui| self.add_controls(ui));
+
         CentralPanel::default()
             .frame(Frame::default())
             .show_inside(ui, |ui| Self::add_preview(ui, self.polygon_set()));
@@ -219,43 +249,53 @@ impl Page {
     }
 
     fn add_controls(&mut self, ui: &mut Ui) {
-        ui.vertical_centered_justified(|ui| {
-            let opt = ui
-                .group(|shape_buttons_ui| {
-                    Shape::iter()
-                        .filter(|shape| shape_buttons_ui.button(shape.to_string()).clicked())
-                        .last()
-                })
-                .inner;
-            if let Some(shape) = opt {
-                self.selected_shape = Some(shape);
-            }
-            let opt = ui
-                .group(|ui| {
-                    ui.with_layout(ui.layout().with_cross_align(Align::Min), |mode_ui| {
-                        Self::add_mode_radio_buttons(mode_ui, self.mode, &self.state_receiver.data)
-                    })
-                    .inner
-                })
-                .inner;
-            if let Some(mode) = opt {
-                self.mode = mode;
-            }
-            let is_polygon_set_empty = match &self.state_receiver.data {
-                State::Processing => return,
-                State::Generated(snapshot) => snapshot.num_polygons() == 0,
-            };
-            if super::consume_shortcut(ui, &UNDO_SHORTCUT) {
-                self.configurator.undo();
-            }
-            if super::consume_shortcut(ui, &REDO_SHORTCUT) {
-                self.configurator.redo();
-            }
-            let reset = !is_polygon_set_empty && ui.button("Clear").clicked();
-            if reset {
-                self.configurator.reset();
-                self.mode = Mode::default();
-            }
+        ui.vertical(|ui| {
+            ui.add_space(8.0);
+            super::premium::premium_card(ui, "📐 Tools", |ui| {
+                ui.vertical_centered_justified(|ui| {
+                    let opt = ui
+                        .vertical(|ui| {
+                            Shape::iter()
+                                .filter(|shape| ui.button(shape.to_string()).clicked())
+                                .last()
+                        })
+                        .inner;
+                    if let Some(shape) = opt {
+                        self.selected_shape = Some(shape);
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            super::premium::premium_card(ui, "⚙ Mode", |ui| {
+                ui.vertical(|ui| {
+                    let opt = Self::add_mode_radio_buttons(ui, self.mode, &self.state_receiver.data);
+                    if let Some(mode) = opt {
+                        self.mode = mode;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            super::premium::premium_card(ui, "⏪ History", |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Undo").clicked() {
+                        self.configurator.undo();
+                    }
+                    if ui.button("Redo").clicked() {
+                        self.configurator.redo();
+                    }
+                });
+                ui.add_space(8.0);
+                let is_polygon_set_empty = match &self.state_receiver.data {
+                    State::Processing => true,
+                    State::Generated(snapshot) => snapshot.num_polygons() == 0,
+                };
+                if !is_polygon_set_empty && ui.button("🗑 Clear All").clicked() {
+                    self.configurator.reset();
+                    self.mode = Mode::default();
+                }
+            });
         });
     }
 
@@ -263,7 +303,7 @@ impl Page {
     fn add_mode_radio_buttons(ui: &mut Ui, mode: Mode, state: &State) -> Option<Mode> {
         let mut new_mode = None;
         if ui
-            .add(RadioButton::new(mode == Mode::Join, "Union"))
+            .radio(mode == Mode::Join, "Union")
             .clicked()
         {
             new_mode = Some(Mode::Join);
@@ -276,7 +316,7 @@ impl Page {
         if ui
             .add_enabled(
                 can_remove,
-                RadioButton::new(mode == Mode::Difference, "Difference"),
+                egui::RadioButton::new(mode == Mode::Difference, "Difference"),
             )
             .clicked()
         {

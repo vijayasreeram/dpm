@@ -39,6 +39,9 @@ impl TryFrom<&State> for Data {
         if num_points == 0 {
             return Err(String::from("Number of points must be greater than 0"));
         }
+        if num_points > 10000 {
+            return Err(String::from("Point count is too high (max 10,000)"));
+        }
 
         let size_bound_override = value
             .override_size_bound

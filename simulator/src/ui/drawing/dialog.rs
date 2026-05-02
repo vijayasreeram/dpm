@@ -261,6 +261,80 @@ enum InputState {
     Polygon(PolygonInputState),
     Circle(CircleInputState),
     Ellipse(EllipseInputState),
+    Cube(CubeInputState),
+    Cuboid(CuboidInputState),
+    Cone(ConeInputState),
+    Sphere(SphereInputState),
+}
+
+#[derive(Debug, Default)]
+struct CubeInputState {
+    center: RationalPointInput,
+    side_length: String,
+}
+
+impl TryInto<PolygonSetInputKind> for &CubeInputState {
+    type Error = String;
+    fn try_into(self) -> Result<PolygonSetInputKind, Self::Error> {
+        Ok(PolygonSetInputKind::Cube {
+            center: (&self.center).try_into()?,
+            side_length: self.side_length.parse()?,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct CuboidInputState {
+    center: RationalPointInput,
+    width: String,
+    height: String,
+    depth: String,
+}
+
+impl TryInto<PolygonSetInputKind> for &CuboidInputState {
+    type Error = String;
+    fn try_into(self) -> Result<PolygonSetInputKind, Self::Error> {
+        Ok(PolygonSetInputKind::Cuboid {
+            center: (&self.center).try_into()?,
+            width: self.width.parse()?,
+            height: self.height.parse()?,
+            depth: self.depth.parse()?,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct ConeInputState {
+    center: RationalPointInput,
+    radius: String,
+    height: String,
+}
+
+impl TryInto<PolygonSetInputKind> for &ConeInputState {
+    type Error = String;
+    fn try_into(self) -> Result<PolygonSetInputKind, Self::Error> {
+        Ok(PolygonSetInputKind::Cone {
+            center: (&self.center).try_into()?,
+            radius: self.radius.parse()?,
+            height: self.height.parse()?,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct SphereInputState {
+    center: RationalPointInput,
+    radius: String,
+}
+
+impl TryInto<PolygonSetInputKind> for &SphereInputState {
+    type Error = String;
+    fn try_into(self) -> Result<PolygonSetInputKind, Self::Error> {
+        Ok(PolygonSetInputKind::Sphere {
+            center: (&self.center).try_into()?,
+            radius: self.radius.parse()?,
+        })
+    }
 }
 
 impl TryInto<PolygonSetInputKind> for &InputState {
@@ -272,6 +346,10 @@ impl TryInto<PolygonSetInputKind> for &InputState {
             InputState::Polygon(input) => input.try_into(),
             InputState::Circle(input) => input.try_into(),
             InputState::Ellipse(input) => input.try_into(),
+            InputState::Cube(input) => input.try_into(),
+            InputState::Cuboid(input) => input.try_into(),
+            InputState::Cone(input) => input.try_into(),
+            InputState::Sphere(input) => input.try_into(),
         }
     }
 }
@@ -291,6 +369,10 @@ impl From<Shape> for State {
                 Shape::Polygon => InputState::Polygon(PolygonInputState::default()),
                 Shape::Circle => InputState::Circle(CircleInputState::default()),
                 Shape::Ellipse => InputState::Ellipse(EllipseInputState::default()),
+                Shape::Cube => InputState::Cube(CubeInputState::default()),
+                Shape::Cuboid => InputState::Cuboid(CuboidInputState::default()),
+                Shape::Cone => InputState::Cone(ConeInputState::default()),
+                Shape::Sphere => InputState::Sphere(SphereInputState::default()),
             },
         }
     }
@@ -335,6 +417,10 @@ fn input_table_layout(input_state: &mut InputState, ui: &mut Ui) {
         InputState::Polygon(input) => polygon_dialog_body(ui, input),
         InputState::Circle(input) => circle_dialog_body(ui, input),
         InputState::Ellipse(input) => ellipse_dialog_body(ui, input),
+        InputState::Cube(input) => cube_dialog_body(ui, input),
+        InputState::Cuboid(input) => cuboid_dialog_body(ui, input),
+        InputState::Cone(input) => cone_dialog_body(ui, input),
+        InputState::Sphere(input) => sphere_dialog_body(ui, input),
     }
 }
 
@@ -457,5 +543,61 @@ fn ellipse_dialog_body(ui: &mut Ui, input: &mut EllipseInputState) {
     ui.horizontal(|ui| {
         ui.label("Height");
         ui.text_edit_singleline(&mut input.height);
+    });
+}
+
+fn cube_dialog_body(ui: &mut Ui, input: &mut CubeInputState) {
+    ui.horizontal(|ui| {
+        ui.label("Origin");
+        x_y_input_field(ui, &mut input.center.x, &mut input.center.y);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Side Length");
+        ui.text_edit_singleline(&mut input.side_length);
+    });
+}
+
+fn cuboid_dialog_body(ui: &mut Ui, input: &mut CuboidInputState) {
+    ui.horizontal(|ui| {
+        ui.label("Origin");
+        x_y_input_field(ui, &mut input.center.x, &mut input.center.y);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Width");
+        ui.text_edit_singleline(&mut input.width);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Height");
+        ui.text_edit_singleline(&mut input.height);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Depth");
+        ui.text_edit_singleline(&mut input.depth);
+    });
+}
+
+fn cone_dialog_body(ui: &mut Ui, input: &mut ConeInputState) {
+    ui.horizontal(|ui| {
+        ui.label("Origin");
+        x_y_input_field(ui, &mut input.center.x, &mut input.center.y);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Radius");
+        ui.text_edit_singleline(&mut input.radius);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Height");
+        ui.text_edit_singleline(&mut input.height);
+    });
+}
+
+fn sphere_dialog_body(ui: &mut Ui, input: &mut SphereInputState) {
+    ui.horizontal(|ui| {
+        ui.label("Origin");
+        x_y_input_field(ui, &mut input.center.x, &mut input.center.y);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Radius");
+        ui.text_edit_singleline(&mut input.radius);
     });
 }

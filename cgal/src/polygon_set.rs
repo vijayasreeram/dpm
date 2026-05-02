@@ -71,6 +71,25 @@ pub enum InputKind {
         width: Rational,
         height: Rational,
     },
+    Cube {
+        center: RationalPoint,
+        side_length: Rational,
+    },
+    Cuboid {
+        center: RationalPoint,
+        width: Rational,
+        height: Rational,
+        depth: Rational,
+    },
+    Cone {
+        center: RationalPoint,
+        radius: Rational,
+        height: Rational,
+    },
+    Sphere {
+        center: RationalPoint,
+        radius: Rational,
+    },
 }
 
 fn orient_clockwise(mut polygon: UniquePtr<cgal_sys::Polygon>) -> UniquePtr<cgal_sys::Polygon> {
@@ -95,6 +114,19 @@ impl TryInto<UniquePtr<cgal_sys::Polygon>> for &InputKind {
                 width,
                 height,
             } => InputKind::ellipse(center, width, height),
+            InputKind::Cube {
+                center,
+                side_length,
+            } => InputKind::rectangle(center, side_length, side_length),
+            InputKind::Cuboid {
+                center,
+                width,
+                height,
+                ..
+            } => InputKind::rectangle(center, width, height),
+            InputKind::Cone { center, radius, .. } | InputKind::Sphere { center, radius } => {
+                InputKind::ellipse(center, radius, radius)
+            }
         }
         .map(orient_clockwise)
     }
@@ -145,6 +177,26 @@ impl InputKind {
                     .try_fold(cgal_sys::create_polygon(), Self::push_curve)
                     .map(Into::into)
             })
+    }
+
+    fn rectangle(
+        center: &RationalPoint,
+        width: &Rational,
+        height: &Rational,
+    ) -> Result<UniquePtr<cgal_sys::Polygon>, String> {
+        let cx = f64::from(&Algebraic::from(&center.x));
+        let cy = f64::from(&Algebraic::from(&center.y));
+        let w = f64::from(&Algebraic::from(width));
+        let h = f64::from(&Algebraic::from(height));
+
+        let w2 = w / 2.0;
+        let h2 = h / 2.0;
+
+        let tl = RationalPoint::new(Rational::try_from(cx - w2)?, Rational::try_from(cy + h2)?);
+        let tr = RationalPoint::new(Rational::try_from(cx + w2)?, Rational::try_from(cy + h2)?);
+        let br = RationalPoint::new(Rational::try_from(cx + w2)?, Rational::try_from(cy - h2)?);
+        let bl = RationalPoint::new(Rational::try_from(cx - w2)?, Rational::try_from(cy - h2)?);
+        Self::linear(&[bl, br, tr, tl])
     }
 }
 

@@ -128,11 +128,14 @@ impl EllipticalArc {
             l >= 1.0
         };
         let sub_arc_length = self.length() / (n as f64);
+        if sub_arc_length <= 0.0 {
+            return vec![self.end_points.start().clone(), self.end_points.end().clone()];
+        }
         let a = self.data.a().double_value();
         let h = self.data.center().x().double_value();
         let integrand = self.integrand();
         let intermediate_points_iter = iter::successors(Some(angle_start), |angle| {
-            iter::successors(Some((0.0, *angle)), |(arc_length, angle)| {
+            let next = iter::successors(Some((0.0, *angle)), |(arc_length, angle)| {
                 if is_beyond_range(*angle) || *arc_length >= sub_arc_length {
                     None
                 } else {
@@ -141,7 +144,18 @@ impl EllipticalArc {
                 }
             })
             .map(|(_, angle)| angle)
-            .last()
+            .last();
+
+            // Safety check: if we didn't progress, stop the iteration
+            if let Some(next_angle) = next {
+                if next_angle == *angle {
+                    None
+                } else {
+                    Some(next_angle)
+                }
+            } else {
+                None
+            }
         })
         .map(|angle| {
             let x = h + a * angle.cos();

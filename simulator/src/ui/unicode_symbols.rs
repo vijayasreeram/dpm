@@ -15,3 +15,4 @@ symbol!(SUN, "\u{2600}");
 symbol!(MOON, "\u{1F319}");
 symbol!(ELLIPSIS, "\u{2026}");
 symbol!(GEAR, "\u{2699}");
+symbol!(BULLET, "\u{2022}");

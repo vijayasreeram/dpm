@@ -84,6 +84,9 @@ impl<T: RefreshToken> MeshGenerator<T> {
         if num_points == 0 {
             return Err(String::from("Number of points must be greater than 0"));
         }
+        if num_points > 10000 {
+            return Err(String::from("Number of points is too high (max 10,000)"));
+        }
         self.worker.send(Command::Input(Input {
             polygon_set_inputs: self.polygon_data().inputs.clone(),
             num_points,
@@ -189,11 +192,26 @@ impl<T: RefreshToken> Worker<T> {
                     continue;
                 }
             };
+            let polygons = polygon_set.polygon_with_holes();
+            if polygons.is_empty() {
+                send_err!(String::from("No polygons found in the current configuration. Please ensure you have drawn at least one shape."));
+                continue;
+            }
+            let primitive = if input.polygon_set_inputs.len() == 1 {
+                match &input.polygon_set_inputs[0] {
+                    cgal::PolygonSetInput::Join(kind) => Some(kind),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
             let result = Mesh::generate(
-                &polygon_set.polygon_with_holes()[0],
+                &polygons[0],
                 input.num_points,
                 input.size_bound_override,
                 input.thickness,
+                primitive,
                 Callback::from(|state| send_state_discard_err!(State::GeneratingMesh(state))),
             );
             match result {
