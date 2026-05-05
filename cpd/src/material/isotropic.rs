@@ -30,6 +30,8 @@ fn isotropic_3d_matrix(v: f32) -> Matrix6<f32> {
 }
 
 fn isotropic_3d(e: f32, v: f32, strain: &Matrix3<f32>) -> Matrix3<f32> {
+    // Numerical Safeguard: Clamp Poisson's ratio to prevent singularity at 0.5
+    let v = v.clamp(0.0, 0.499);
     super::stress_vector_to_matrix(
         (e / ((1.0 + v) * (1.0 - 2.0 * v)))
             * isotropic_3d_matrix(v)

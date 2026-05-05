@@ -10,6 +10,7 @@ pub struct Element {
     pub(super) strain: Matrix3<f32>,
     pub(super) strain_energy: f32,
     pub(super) is_broken: bool,
+    pub(super) is_inverted: bool,
 }
 
 impl Element {
@@ -20,6 +21,7 @@ impl Element {
             strain: Matrix3::zeros(),
             strain_energy: 0.0,
             is_broken: false,
+            is_inverted: false,
         }
     }
 
@@ -32,5 +34,6 @@ impl Element {
         self.strain = Matrix3::default();
         self.strain_energy = 0.0;
         self.is_broken = false;
+        self.is_inverted = false;
     }
 }

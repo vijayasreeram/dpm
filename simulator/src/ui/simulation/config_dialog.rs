@@ -9,7 +9,7 @@ use cpd::{
     BulkMaterialProps, ElasticityCondition, FailureCriteria, IsotropicMaterialProps, MaterialProps,
     OrthotropicMaterialProps,
 };
-use egui::{Align, Checkbox, ComboBox, Context, Layout, Ui};
+use egui::{Align, Checkbox, ComboBox, Context, Layout, Ui, SelectableLabel};
 use enum_map::{Enum, EnumMap};
 use mesh::Mesh;
 use nalgebra_ext::matrix3::Component;
@@ -109,9 +109,16 @@ impl From<&IsotropicMaterialProps> for IsotropicMaterialPropsInput {
 struct OrthotropicMaterialPropsInput {
     elasticity_modulus_x: String,
     elasticity_modulus_y: String,
+    elasticity_modulus_z: String,
     poissons_ratio_xy: String,
     poissons_ratio_yx: String,
+    poissons_ratio_yz: String,
+    poissons_ratio_zy: String,
+    poissons_ratio_zx: String,
+    poissons_ratio_xz: String,
     shear_modulus_xy: String,
+    shear_modulus_yz: String,
+    shear_modulus_zx: String,
 }
 
 impl From<&OrthotropicMaterialProps> for OrthotropicMaterialPropsInput {
@@ -119,9 +126,16 @@ impl From<&OrthotropicMaterialProps> for OrthotropicMaterialPropsInput {
         Self {
             elasticity_modulus_x: value.elasticity_modulus_x().to_string(),
             elasticity_modulus_y: value.elasticity_modulus_y().to_string(),
+            elasticity_modulus_z: value.elasticity_modulus_z().to_string(),
             poissons_ratio_xy: value.poissons_ratio_xy().to_string(),
             poissons_ratio_yx: value.poissons_ratio_yx().to_string(),
+            poissons_ratio_yz: value.poissons_ratio_yz().to_string(),
+            poissons_ratio_zy: value.poissons_ratio_zy().to_string(),
+            poissons_ratio_zx: value.poissons_ratio_zx().to_string(),
+            poissons_ratio_xz: value.poissons_ratio_xz().to_string(),
             shear_modulus_xy: value.shear_modulus_xy().to_string(),
+            shear_modulus_yz: value.shear_modulus_yz().to_string(),
+            shear_modulus_zx: value.shear_modulus_zx().to_string(),
         }
     }
 }
@@ -157,17 +171,23 @@ struct ExportConfigInput {
     exported_stress_components: EnumMap<Component, bool>,
     export_period: String,
     export_path: PathBuf,
+    export_format: engine::ExportFormat,
 }
 
 #[derive(Debug)]
 pub struct State {
     simulation_config_input: EnumMap<SimulationConfigInput, String>,
     time_step_input: String,
+    adaptive_time_step: bool,
+    min_time_delta_input: String,
+    max_time_delta_input: String,
     bulk_material_props_input: EnumMap<BulkMaterialPropsInput, String>,
     material_props_input: MaterialPropsInput,
     export: bool,
     export_config_input: ExportConfigInput,
     mesh: Arc<Mesh>,
+    use_gpu: bool,
+    gpu_available: bool,
 }
 
 impl State {
@@ -175,11 +195,16 @@ impl State {
         Self {
             simulation_config_input: EnumMap::default(),
             time_step_input: String::default(),
+            adaptive_time_step: true,
+            min_time_delta_input: String::from("1e-9"),
+            max_time_delta_input: String::from("1e-2"),
             bulk_material_props_input: EnumMap::default(),
             material_props_input: MaterialPropsInput::default(),
             export: false,
             export_config_input: ExportConfigInput::default(),
             mesh,
+            use_gpu: false,
+            gpu_available: false,
         }
     }
 
@@ -196,6 +221,9 @@ impl State {
                 SimulationConfigInput::RefreshPeriod => config.refresh_period().to_string(),
             },
             time_step_input: format!("{:e}", config.cpd_config().time_delta().as_secs_f64()),
+            adaptive_time_step: *config.cpd_config().adaptive_time_step(),
+            min_time_delta_input: config.cpd_config().min_time_delta().map(|d| format!("{:e}", d.as_secs_f64())).unwrap_or_else(|| String::from("1e-9")),
+            max_time_delta_input: config.cpd_config().max_time_delta().map(|d| format!("{:e}", d.as_secs_f64())).unwrap_or_else(|| String::from("1e-2")),
             bulk_material_props_input: enum_map::enum_map! {
                 BulkMaterialPropsInput::Density => bp.density().to_string(),
                 BulkMaterialPropsInput::Damping => bp.damping().to_string(),
@@ -212,10 +240,17 @@ impl State {
                     exported_stress_components: *ec.export_stress_components(),
                     export_period: ec.export_period().to_string(),
                     export_path: ec.export_path().to_owned(),
+                    export_format: *ec.export_format(),
                 })
                 .unwrap_or_default(),
             mesh,
+            use_gpu: *config.use_gpu(),
+            gpu_available: false, // Will be set by simulation page
         }
+    }
+    
+    pub fn set_gpu_available(&mut self, available: bool) {
+        self.gpu_available = available;
     }
 }
 
@@ -280,28 +315,55 @@ impl TryFrom<&State> for Config {
             MaterialPropsInput::Orthotropic(input) => {
                 let ex = parse_f32!("Ex", input.elasticity_modulus_x)?;
                 let ey = parse_f32!("Ey", input.elasticity_modulus_y)?;
+                let ez = parse_f32!("Ez", input.elasticity_modulus_z)?;
                 let vxy = parse_f32!("Vxy", input.poissons_ratio_xy)?;
                 let vyx = parse_f32!("Vyx", input.poissons_ratio_yx)?;
+                let vyz = parse_f32!("Vyz", input.poissons_ratio_yz)?;
+                let vzy = parse_f32!("Vzy", input.poissons_ratio_zy)?;
+                let vzx = parse_f32!("Vzx", input.poissons_ratio_zx)?;
+                let vxz = parse_f32!("Vxz", input.poissons_ratio_xz)?;
                 let gxy = parse_f32!("Gxy", input.shear_modulus_xy)?;
-                MaterialProps::Orthotropic(
-                    OrthotropicMaterialProps::builder()
-                        .bulk_props(bulk_props)
-                        .elasticity_modulus_x(ex)
-                        .elasticity_modulus_y(ey)
-                        .elasticity_modulus_z(ey) // Default to Ey
-                        .poissons_ratio_xy(vxy)
-                        .poissons_ratio_yx(vyx)
-                        .poissons_ratio_yz(vyx) // Default to Vyx
-                        .poissons_ratio_zy(vxy) // Default to Vxy
-                        .poissons_ratio_zx(vxy) // Default to Vxy
-                        .poissons_ratio_xz(vyx) // Default to Vyx
-                        .shear_modulus_xy(gxy)
-                        .shear_modulus_yz(gxy) // Default to Gxy
-                        .shear_modulus_zx(gxy) // Default to Gxy
-                        .build(),
-                )
+                let gyz = parse_f32!("Gyz", input.shear_modulus_yz)?;
+                let gzx = parse_f32!("Gzx", input.shear_modulus_zx)?;
+                let ortho = OrthotropicMaterialProps::builder()
+                    .bulk_props(bulk_props)
+                    .elasticity_modulus_x(ex)
+                    .elasticity_modulus_y(ey)
+                    .elasticity_modulus_z(ez)
+                    .poissons_ratio_xy(vxy)
+                    .poissons_ratio_yx(vyx)
+                    .poissons_ratio_yz(vyz)
+                    .poissons_ratio_zy(vzy)
+                    .poissons_ratio_zx(vzx)
+                    .poissons_ratio_xz(vxz)
+                    .shear_modulus_xy(gxy)
+                    .shear_modulus_yz(gyz)
+                    .shear_modulus_zx(gzx)
+                    .build();
+                ortho.validate()?;
+                MaterialProps::Orthotropic(ortho)
             }
         };
+        let min_dt = if state.adaptive_time_step && !state.min_time_delta_input.is_empty() {
+            Some(
+                state.min_time_delta_input.parse()
+                    .map(Duration::from_secs_f32)
+                    .map_err(|_| format!("Invalid min time step {}", state.min_time_delta_input))?
+            )
+        } else {
+            None
+        };
+        
+        let max_dt = if state.adaptive_time_step && !state.max_time_delta_input.is_empty() {
+            Some(
+                state.max_time_delta_input.parse()
+                    .map(Duration::from_secs_f32)
+                    .map_err(|_| format!("Invalid max time step {}", state.max_time_delta_input))?
+            )
+        } else {
+            None
+        };
+
         let cpd_config = cpd::config::Config::builder()
             .material_props(material_props)
             .duration(parse_input!(simulation_config_input, Duration).map(Duration::from_secs_f32)?)
@@ -312,6 +374,9 @@ impl TryFrom<&State> for Config {
                     .map(Duration::from_secs_f32)
                     .map_err(|_| format!("Invalid time step {}", state.time_step_input))?,
             )
+            .adaptive_time_step(state.adaptive_time_step)
+            .min_time_delta(min_dt)
+            .max_time_delta(max_dt)
             .build();
         let export_config =
             state
@@ -330,6 +395,7 @@ impl TryFrom<&State> for Config {
                                 format!("Invalid export period {}", ec.export_period)
                             })?)
                             .export_path(ec.export_path.to_owned())
+                            .export_format(ec.export_format)
                             .build())
                     }
                 })
@@ -343,6 +409,7 @@ impl TryFrom<&State> for Config {
                     .map_err(|_| format!("Invalid refresh period {value}"))?
             })
             .export_config(export_config)
+            .use_gpu(state.use_gpu)
             .build();
         Ok(config)
     }
@@ -395,6 +462,14 @@ fn window_ui(state: &mut State, ui: &mut Ui) -> Response {
     ui.add_space(INPUT_SECTION_MARGIN);
     ui.group(|ui| time_step_input(state, ui));
     ui.add_space(INPUT_SECTION_MARGIN);
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.use_gpu, "Enable GPU Acceleration")
+            .on_hover_text("Use hardware acceleration for physics calculations. Recommended for large meshes.");
+        if !state.gpu_available {
+            ui.label(egui::RichText::new("(Hardware not available)").small().weak().color(egui::Color32::GRAY));
+        }
+    });
+    ui.add_space(INPUT_SECTION_MARGIN);
     ui.checkbox(&mut state.export, "Export data")
         .on_hover_text("Check to configure which all data should be exported.");
     if state.export {
@@ -425,7 +500,7 @@ fn time_step_input(state: &mut State, ui: &mut Ui) {
         });
     }
     ui.horizontal(|ui| {
-        ui.label("Time step");
+        ui.label("Initial Time step");
         ui.text_edit_singleline(&mut state.time_step_input)
             .on_hover_text(
                 "Time increment (dt) at each iteration of the simulation.\n\
@@ -433,6 +508,20 @@ fn time_step_input(state: &mut State, ui: &mut Ui) {
         Higher the time step, faster but very inaccurate simulation.",
             );
     });
+    
+    ui.checkbox(&mut state.adaptive_time_step, "Enable Adaptive Time Step (CFL)")
+        .on_hover_text("Automatically adjusts dt based on Courant number to prevent explosions and speed up stable simulation.");
+        
+    if state.adaptive_time_step {
+        ui.indent("cfl_indent", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Min dt");
+                ui.text_edit_singleline(&mut state.min_time_delta_input);
+                ui.label("Max dt");
+                ui.text_edit_singleline(&mut state.max_time_delta_input);
+            });
+        });
+    }
 }
 
 fn optimal_time_step(state: &State) -> Option<f64> {
@@ -504,36 +593,44 @@ fn isotropic_material_props_input_layout(input: &mut IsotropicMaterialPropsInput
 fn orthotropic_material_props_input_layout(input: &mut OrthotropicMaterialPropsInput, ui: &mut Ui) {
     use dialog_utils::Field;
     ui.horizontal(|ui| {
-        ui.label("Elasticity modulus:");
+        ui.label("Elasticity moduli (Ex, Ey, Ez):");
         dialog_utils::single_line_double_input_field(
             ui,
-            Field {
-                name: "Ex",
-                value: &mut input.elasticity_modulus_x,
-            },
-            Field {
-                name: "Ey",
-                value: &mut input.elasticity_modulus_y,
-            },
+            Field { name: "Ex", value: &mut input.elasticity_modulus_x },
+            Field { name: "Ey", value: &mut input.elasticity_modulus_y },
+        );
+        ui.label("Ez:");
+        ui.add(egui::TextEdit::singleline(&mut input.elasticity_modulus_z).desired_width(60.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Poisson's ratios (XY, YX):");
+        dialog_utils::single_line_double_input_field(
+            ui,
+            Field { name: "Vxy", value: &mut input.poissons_ratio_xy },
+            Field { name: "Vyx", value: &mut input.poissons_ratio_yx },
         );
     });
     ui.horizontal(|ui| {
-        ui.label("Poisson's ratio:");
+        ui.label("Poisson's ratios (YZ, ZY):");
         dialog_utils::single_line_double_input_field(
             ui,
-            Field {
-                name: "Vxy",
-                value: &mut input.poissons_ratio_xy,
-            },
-            Field {
-                name: "Vyx",
-                value: &mut input.poissons_ratio_yx,
-            },
+            Field { name: "Vyz", value: &mut input.poissons_ratio_yz },
+            Field { name: "Vzy", value: &mut input.poissons_ratio_zy },
         );
     });
     ui.horizontal(|ui| {
-        ui.label("Shear modulus (Gxy)");
-        ui.text_edit_singleline(&mut input.shear_modulus_xy);
+        ui.label("Poisson's ratios (ZX, XZ):");
+        dialog_utils::single_line_double_input_field(
+            ui,
+            Field { name: "Vzx", value: &mut input.poissons_ratio_zx },
+            Field { name: "Vxz", value: &mut input.poissons_ratio_xz },
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("Shear moduli (Gxy, Gyz, Gzx):");
+        ui.add(egui::TextEdit::singleline(&mut input.shear_modulus_xy).desired_width(60.0));
+        ui.add(egui::TextEdit::singleline(&mut input.shear_modulus_yz).desired_width(60.0));
+        ui.add(egui::TextEdit::singleline(&mut input.shear_modulus_zx).desired_width(60.0));
     });
 }
 
@@ -583,6 +680,12 @@ fn export_config_layout(state: &mut ExportConfigInput, ui: &mut Ui) {
             Component::iter().for_each(|comp| {
                 ui.checkbox(&mut state.exported_stress_components[comp], comp.as_ref())
                     .on_hover_text("Check to export this component of stress to a file name Stress_<timestep>.csv");
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Export format:");
+            engine::ExportFormat::iter().for_each(|format| {
+                ui.selectable_value(&mut state.export_format, format, format.as_ref());
             });
         });
         ui.horizontal(|ui| {

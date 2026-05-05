@@ -63,7 +63,7 @@ impl Page {
         }
     }
 
-    pub fn add_contents(self, ui: &mut Ui) -> Self {
+    pub fn add_contents(self, ui: &mut Ui, gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>) -> Self {
         match self {
             Self::Invalid => unreachable!(),
             Self::Drawing(page) => {
@@ -89,7 +89,7 @@ impl Page {
                 match page.add_contents(ui) {
                     Response::Noop(page) => Self::Meshing(page),
                     Response::RunSimulation(project_data) => {
-                        Self::Simulation(simulation::Page::from(project_data))
+                        Self::Simulation(simulation::Page::new(project_data, gpu_pipeline))
                     }
                 }
             }

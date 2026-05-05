@@ -7,6 +7,7 @@ pub fn plot(id_source: impl Hash) -> Plot {
     Plot::new(id_source)
         .data_aspect(1.0)
         .show_axes(Vec2b::FALSE)
+        .allow_boxed_zoom(false)
 }
 
 pub fn plot_without_clutter(id_source: impl Hash) -> Plot {

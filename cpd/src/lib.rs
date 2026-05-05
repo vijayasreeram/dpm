@@ -23,11 +23,13 @@ use derive_getters::Getters;
 use fxhash::FxHashMap;
 use nalgebra::Matrix3;
 
+use std::sync::Arc;
+
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Getters)]
 pub struct ExportData {
-    nodes: Box<[Node]>,
-    elements: Box<[Element]>,
+    nodes: Arc<[Node]>,
+    elements: Arc<[Element]>,
     boundary_infos: FxHashMap<BoundaryId, BoundaryInfo>,
     #[cfg_attr(feature = "serde", serde(skip))]
     boundary_average_data: Option<BoundaryAverage>,

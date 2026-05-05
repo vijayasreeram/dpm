@@ -27,6 +27,7 @@ fn main() -> anyhow::Result<()> {
         .flag("-D_UCRT")
         .flag("-D_GNU_SOURCE")
         .flag("-D_WIN32_WINNT=0x0601")
+        .flag("-w")
         .files(CPP_FILES)
         .includes([
             &manifest_dir.join("include"),

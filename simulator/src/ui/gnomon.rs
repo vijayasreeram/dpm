@@ -19,6 +19,10 @@ pub fn draw_gnomon(ui: &mut PlotUi, rx: &mut f32, ry: &mut f32) {
 
     // Anchor gnomon at the bottom-left corner of the visible plot area
     let bounds = ui.plot_bounds();
+    if !bounds.min()[0].is_finite() || !bounds.max()[0].is_finite() || 
+       !bounds.min()[1].is_finite() || !bounds.max()[1].is_finite() {
+        return;
+    }
     let plot_w = bounds.max()[0] - bounds.min()[0];
     let plot_h = bounds.max()[1] - bounds.min()[1];
     

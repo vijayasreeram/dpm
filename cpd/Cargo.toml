@@ -16,8 +16,10 @@ derive-getters.workspace = true
 sealed.workspace = true
 fxhash.workspace = true
 function.workspace = true
+cpd-wgpu = { path = "../cpd-wgpu", optional = true }
 
 [features]
+gpu = ["dep:cpd-wgpu"]
 serde = [
     "dep:serde",
     "nalgebra/serde-serialize",

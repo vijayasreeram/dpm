@@ -163,13 +163,58 @@ impl Mesh {
             .flat_map(|(_, constraint)| constraint.iter())
             .flat_map(|line| vec![line[0], line[1]])
             .collect();
-            
-        // Extrude to 3D so triangulation doesn't fail due to coplanarity
-        let mut top_points = point_cloud.clone();
-        for p in &mut top_points {
-            p.z += thickness;
+
+        // --- Volumetric Internal Points ---
+        // Calculate 2D bounding box
+        let mut min_x = f64::MAX;
+        let mut max_x = f64::MIN;
+        let mut min_y = f64::MAX;
+        let mut max_y = f64::MIN;
+        for p in &point_cloud {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
         }
-        point_cloud.extend(top_points);
+
+        let dx = max_x - min_x;
+        let dy = max_y - min_y;
+        
+        if dx > 0.0 && dy > 0.0 && thickness > 0.0 {
+            // Determine grid resolution based on num_points
+            let volume = dx * dy * thickness;
+            let target_internal = (num_points as f64 * 0.7) as usize; // reserve 70% for internal
+            let cell_volume = volume / target_internal as f64;
+            let h = cell_volume.powf(1.0/3.0);
+            
+            let nx = (dx / h).ceil() as usize;
+            let ny = (dy / h).ceil() as usize;
+            let nz = (thickness / h).ceil() as usize;
+            
+            for ix in 0..=nx {
+                for iy in 0..=ny {
+                    let x = min_x + (ix as f64 / nx as f64) * dx;
+                    let y = min_y + (iy as f64 / ny as f64) * dy;
+                    let p_check = Vector3::new(x, y, 0.0);
+                    
+                    if is_inside_polygon(&p_check, polygon) {
+                        for iz in 0..=nz {
+                            let z = (iz as f64 / nz as f64) * thickness;
+                            point_cloud.push(Vector3::new(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
+            
+        // Add extruded boundary points
+        let top_boundary_points: Vec<Vector3<f64>> = constraints
+            .iter()
+            .flat_map(|(_, constraint)| constraint.iter())
+            .flat_map(|line| vec![line[0], line[1]])
+            .map(|mut p| { p.z = thickness; p })
+            .collect();
+        point_cloud.extend(top_boundary_points);
 
         state_callback.invoke(State::Triangulating);
 
@@ -227,18 +272,17 @@ fn is_on_same_segment(p: &Vector3<f64>, q: &Vector3<f64>, r: &Vector3<f64>) -> b
        q.y < p.y.min(r.y) - tolerance || q.y > p.y.max(r.y) + tolerance {
         return false;
     }
-
-    let qp: Vector3<f64> = q - p;
-    let rp: Vector3<f64> = r - p;
-
-    let cross = qp.cross(&rp);
-    // Use norm_squared to avoid sqrt
-    if cross.norm_squared() > tolerance * tolerance {
-        return false;
-    }
+    let tolerance = 1e-6;
+    let qp = q - p;
+    let rp = r - p;
 
     if qp.norm_squared() <= tolerance * tolerance {
         return true;
+    }
+
+    let cross = qp.cross(&rp);
+    if cross.norm_squared() > tolerance * tolerance {
+        return false;
     }
 
     let dot = rp.dot(&qp);
@@ -252,6 +296,45 @@ fn is_on_same_segment(p: &Vector3<f64>, q: &Vector3<f64>, r: &Vector3<f64>) -> b
     }
 
     l >= -tolerance && l <= 1.0 + tolerance
+}
+
+fn is_inside_polygon(p: &Vector3<f64>, polygon: &PolygonWithHoles) -> bool {
+    let mut winding_number = 0;
+    let px = p.x;
+    let py = p.y;
+
+    for (_, curve) in polygon.boundaries_iter() {
+        let points = match curve {
+            Curve::Line(line) => vec![line.end_points().start().clone(), line.end_points().end().clone()],
+            Curve::Ellipse(arc) => {
+                let mut pts = Vec::new();
+                let start = arc.end_points.start();
+                let end = arc.end_points.end();
+                pts.push(start.clone());
+                pts.push(end.clone());
+                pts
+            }
+        };
+
+        for i in 0..points.len() {
+            let p1 = &points[i];
+            let p2 = &points[(i + 1) % points.len()];
+            
+            let p1x = p1.x().double_value();
+            let p1y = p1.y().double_value();
+            let p2x = p2.x().double_value();
+            let p2y = p2.y().double_value();
+
+            if p1y <= py {
+                if p2y > py && (p2x - p1x) * (py - p1y) - (px - p1x) * (p2y - p1y) > 0.0 {
+                    winding_number += 1;
+                }
+            } else if p2y <= py && (p2x - p1x) * (py - p1y) - (px - p1x) * (p2y - p1y) < 0.0 {
+                winding_number -= 1;
+            }
+        }
+    }
+    winding_number != 0
 }
 
 fn generate_associative_data(
@@ -306,16 +389,31 @@ impl Mesh {
         let n = num_points as f64;
         let phi = std::f64::consts::PI * (5.0f64.sqrt() - 1.0); // golden angle in radians
 
-        for i in 0..num_points {
-            let y = 1.0 - (i as f64 / (n - 1.0)) * 2.0; // y goes from 1 to -1
-            let r = (1.0 - y * y).sqrt(); // radius at y
+        // Determine number of concentric shells based on total points
+        // We want roughly uniform point density throughout the volume
+        let num_shells = (n.powf(1.0 / 3.0)) as u32;
+        let num_shells = num_shells.max(1);
+        let points_per_shell = num_points / num_shells;
 
-            let theta = phi * i as f64; // golden angle increment
+        for shell in 1..=num_shells {
+            let r_shell = radius * (shell as f64 / num_shells as f64);
+            let n_shell = if shell == num_shells {
+                num_points - (num_shells - 1) * points_per_shell
+            } else {
+                points_per_shell
+            };
 
-            let x = theta.cos() * r;
-            let z = theta.sin() * r;
+            for i in 0..n_shell {
+                let y = 1.0 - (i as f64 / (n_shell as f64 - 1.0).max(1.0)) * 2.0; // y goes from 1 to -1
+                let r = (1.0 - y * y).max(0.0).sqrt(); // radius at y
 
-            point_cloud.push(center + Vector3::new(x * radius, y * radius, z * radius));
+                let theta = phi * i as f64; // golden angle increment
+
+                let x = theta.cos() * r;
+                let z = theta.sin() * r;
+
+                point_cloud.push(center + Vector3::new(x * r_shell, y * r_shell, z * r_shell));
+            }
         }
 
         let size_bound = size_bound_override.unwrap_or(4.0 * std::f64::consts::PI * radius * radius / (num_points as f64));
@@ -349,17 +447,29 @@ impl Mesh {
             point_cloud.push(center_2d + Vector3::new(angle.cos() * radius, angle.sin() * radius, 0.0));
         }
         
-        // Layers for surface points
-        let num_layers = (num_surface_points as f64).sqrt() as u32;
-        if num_layers > 0 {
-            let points_per_layer = num_surface_points / num_layers;
-            for l in 1..=num_layers {
-                let h_frac = l as f64 / (num_layers as f64 + 1.0);
+        // Layers for surface and internal points
+        let num_z_layers = (num_surface_points as f64).powf(1.0 / 3.0) as u32;
+        let num_z_layers = num_z_layers.max(1);
+        let num_r_layers = num_z_layers; // Roughly equal divisions radially and axially
+        
+        let points_per_z_layer = num_surface_points / num_z_layers;
+        
+        if num_z_layers > 0 {
+            for l in 1..=num_z_layers {
+                let h_frac = l as f64 / (num_z_layers as f64 + 1.0);
                 let h = height * h_frac;
-                let r = radius * (1.0 - h_frac);
-                for i in 0..points_per_layer {
-                    let angle = 2.0 * std::f64::consts::PI * (i as f64 / points_per_layer as f64);
-                    point_cloud.push(center_2d + Vector3::new(angle.cos() * r, angle.sin() * r, h));
+                let max_r = radius * (1.0 - h_frac);
+                
+                // For each z layer, create concentric circles of points
+                for r_layer in 1..=num_r_layers {
+                    let r_frac = r_layer as f64 / num_r_layers as f64;
+                    let r = max_r * r_frac;
+                    
+                    let points_this_ring = (points_per_z_layer / num_r_layers).max(1);
+                    for i in 0..points_this_ring {
+                        let angle = 2.0 * std::f64::consts::PI * (i as f64 / points_this_ring as f64);
+                        point_cloud.push(center_2d + Vector3::new(angle.cos() * r, angle.sin() * r, h));
+                    }
                 }
             }
         }
@@ -480,6 +590,7 @@ mod tests {
             num_points,
             None,
             1.0,
+            None,
             Callback::from(|state| states.push(state))
         )
         .is_ok());

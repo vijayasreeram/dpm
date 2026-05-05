@@ -299,7 +299,7 @@ impl PolygonSet {
                 arc.point_at_x(&x)
             }
             (curve, coordinate) => {
-                panic!("Splitting {curve:#?} at {coordinate:#?} is not supported")
+                return Err(format!("Splitting {curve:#?} at {coordinate:#?} is not supported"));
             }
         }?;
         if curve.end_points().start() == &point || curve.end_points().end() == &point {

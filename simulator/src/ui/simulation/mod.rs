@@ -1,11 +1,121 @@
 mod config_dialog;
 mod plot_dialog;
 
+// ── 4.5 Colormap selection ───────────────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Colormap {
+    #[default]
+    CoolWarm,  // diverging blue→white→red (default, classic FEM)
+    Viridis,   // perceptually uniform purple→yellow
+    Plasma,    // purple→orange→yellow
+    Jet,       // blue→cyan→green→yellow→red
+    Grayscale, // black→white
+}
+
+impl Colormap {
+    fn label(self) -> &'static str {
+        match self {
+            Colormap::CoolWarm  => "Cool-Warm",
+            Colormap::Viridis   => "Viridis",
+            Colormap::Plasma    => "Plasma",
+            Colormap::Jet       => "Jet",
+            Colormap::Grayscale => "Grayscale",
+        }
+    }
+    /// Map t ∈ [0,1] (0=min stress, 1=max stress) → Color32
+    fn map(self, t: f32) -> egui::Color32 {
+        let t = if t.is_finite() { t } else { 0.0 };
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Colormap::CoolWarm => {
+                // blue(0)→white(0.5)→red(1)
+                let (r, g, b) = if t < 0.5 {
+                    let s = t * 2.0;
+                    (lerp(59, 255, s), lerp(76, 255, s), lerp(192, 255, s))
+                } else {
+                    let s = (t - 0.5) * 2.0;
+                    (lerp(255, 180, s), lerp(255, 4, s), lerp(255, 38, s))
+                };
+                egui::Color32::from_rgb(r, g, b)
+            }
+            Colormap::Viridis => {
+                // sampled 8-stop LUT
+                const LUT: [(u8,u8,u8); 8] = [
+                    (68,1,84),(72,40,120),(62,83,164),(49,120,150),
+                    (53,183,121),(109,205,89),(180,222,44),(253,231,37),
+                ];
+                lut_sample(&LUT, t)
+            }
+            Colormap::Plasma => {
+                const LUT: [(u8,u8,u8); 8] = [
+                    (13,8,135),(75,3,161),(156,23,158),(210,51,100),
+                    (240,97,45),(252,157,25),(242,216,40),(240,249,33),
+                ];
+                lut_sample(&LUT, t)
+            }
+            Colormap::Jet => {
+                // blue→cyan→green→yellow→red
+                let (r, g, b) = if t < 0.25 {
+                    let s = t * 4.0;
+                    (0, lerp(0, 255, s), 255)
+                } else if t < 0.5 {
+                    let s = (t - 0.25) * 4.0;
+                    (0, 255, lerp(255, 0, s))
+                } else if t < 0.75 {
+                    let s = (t - 0.5) * 4.0;
+                    (lerp(0, 255, s), 255, 0)
+                } else {
+                    let s = (t - 0.75) * 4.0;
+                    (255, lerp(255, 0, s), 0)
+                };
+                egui::Color32::from_rgb(r, g, b)
+            }
+            Colormap::Grayscale => {
+                let v = (t * 255.0) as u8;
+                egui::Color32::from_rgb(v, v, v)
+            }
+        }
+    }
+}
+
+fn lerp(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t) as u8
+}
+fn lut_sample(lut: &[(u8,u8,u8)], t: f32) -> egui::Color32 {
+    let n = lut.len();
+    let idx = (t * (n - 1) as f32).floor() as usize;
+    let idx = idx.min(n - 2);
+    let frac = t * (n - 1) as f32 - idx as f32;
+    let (r0,g0,b0) = lut[idx];
+    let (r1,g1,b1) = lut[idx+1];
+    egui::Color32::from_rgb(
+        lerp(r0, r1, frac), lerp(g0, g1, frac), lerp(b0, b1, frac)
+    )
+}
+
+// ── 4.3 Slice axis ───────────────────────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SliceAxis { X, Y, #[default] Z }
+
+// ── 4.6 Overlay mode ─────────────────────────────────────────────────────────
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum OverlayMode {
+    #[default]
+    Stress,        // colour by selected stress component
+    Displacement,  // colour by ‖x − x₀‖
+    VonMises,      // colour by von Mises stress
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AnalyticsPoint {
     time: f64,
     total_strain_energy: f64,
+    total_kinetic_energy: f64,
     max_stress: f64,
+    broken_count: u64,
+    inverted_count: u64,
+    max_displacement: f64,
+    centre_of_mass_drift: f64,
 }
 
 
@@ -54,16 +164,22 @@ pub struct Page {
     selected_boundary_id: Option<BoundaryId>,
     rotation_x: f32,
     rotation_y: f32,
-    slice_z: f32,
     slice_enabled: bool,
+    slice_axis: SliceAxis,
+    slice_offset: f32,
     analytics_history: Vec<AnalyticsPoint>,
     show_analytics: bool,
+    gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
     show_broken_elements: bool,
     show_force_vectors: bool,
     auto_rotate: bool,
-    // Animation state: used for smooth transitions and dynamic accents
-    sidebar_anim: f32,
-    analytics_anim: f32,
+    // 4.5 Colormap
+    colormap: Colormap,
+    // 4.6 Overlay mode
+    overlay_mode: OverlayMode,
+    // 4.7 Playback speed
+    playback_speed: f32,
+    steps_accumulator: f32,
 }
 
 #[derive(Debug)]
@@ -99,10 +215,22 @@ fn senders_and_receivers() -> (Senders, Receivers) {
     (senders, receivers)
 }
 
+impl Page {
+    pub fn new(project_data: Data<WithMesh>, gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>) -> Self {
+        let (senders, receivers) = senders_and_receivers();
+        Self::with_engine(Engine::new(project_data, senders, gpu_pipeline.clone()), receivers, gpu_pipeline)
+    }
+
+    pub fn try_new(project_data: Data<WithCpdExportData>, gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>) -> Result<Self, String> {
+        let (senders, receivers) = senders_and_receivers();
+        Engine::new_with_cpd_data(project_data, senders, gpu_pipeline.clone())
+            .map(|engine| Self::with_engine(engine, receivers, gpu_pipeline))
+    }
+}
+
 impl From<Data<WithMesh>> for Page {
     fn from(project_data: Data<WithMesh>) -> Self {
-        let (senders, receivers) = senders_and_receivers();
-        Self::with_engine(Engine::new(project_data, senders), receivers)
+        Self::new(project_data, None)
     }
 }
 
@@ -110,9 +238,7 @@ impl TryFrom<Data<WithCpdExportData>> for Page {
     type Error = String;
 
     fn try_from(project_data: Data<WithCpdExportData>) -> Result<Self, Self::Error> {
-        let (senders, receivers) = senders_and_receivers();
-        Engine::new_with_cpd_data(project_data, senders)
-            .map(|engine| Self::with_engine(engine, receivers))
+        Self::try_new(project_data, None)
     }
 }
 
@@ -136,29 +262,33 @@ enum FramePreviewResponse {
 use super::plot_utils::Projector;
 
 impl Page {
-    fn with_engine(engine: Engine<ContextWrapper>, receivers: Receivers) -> Self {
+    fn with_engine(engine: Engine<ContextWrapper>, receivers: Receivers, gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>) -> Self {
         Self {
             engine,
             config_dialog_state: None,
             configure_error: None,
-            show_stress_gradients: true,
-            stress_tensor_component: Component::XX,
+            show_stress_gradients: false,
+            stress_tensor_component: Component::default(),
             receivers,
             selected_element_index: None,
             selected_vertex_index: None,
             plot_dialog_state: None,
             selected_boundary_id: None,
-            rotation_x: -0.5,
-            rotation_y: 0.5,
-            slice_z: 0.0,
+            rotation_x: 0.0,
+            rotation_y: 0.0,
             slice_enabled: false,
+            slice_axis: SliceAxis::Z,
+            slice_offset: 0.0,
             analytics_history: Vec::new(),
-            show_analytics: true,
+            show_analytics: false,
+            gpu_pipeline,
             show_broken_elements: true,
             show_force_vectors: false,
             auto_rotate: false,
-            sidebar_anim: 1.0,
-            analytics_anim: 1.0,
+            colormap: Colormap::CoolWarm,
+            overlay_mode: OverlayMode::Stress,
+            playback_speed: 1.0,
+            steps_accumulator: 0.0,
         }
     }
 
@@ -320,6 +450,12 @@ impl Page {
         self.engine.set_refresh_token(ui.ctx());
         ui.heading("Simulation");
 
+        // --- Auto-rotation Logic ---
+        if self.auto_rotate && self.receivers.state_receiver.data == State::Running {
+            self.rotation_y += ui.input(|i| i.stable_dt) * 0.4;
+            ui.ctx().request_repaint(); // Keep animating
+        }
+
         macro_rules! update_receivers {
             ( $( $receiver:ident ),*) => {
                 $(
@@ -346,15 +482,55 @@ impl Page {
                 
                 // Only add if time is newer
                 if self.analytics_history.last().map(|p| p.time < time).unwrap_or(true) {
-                    let total_strain_energy: f32 = data.elements().iter().map(|e| e.strain_energy()).sum();
+                    let nodes = data.nodes();
+                    let elements = data.elements();
+
+                    let total_strain_energy: f32 = elements.par_iter()
+                        .map(|e| e.strain_energy())
+                        .sum();
+
+                    let total_kinetic_energy: f32 = nodes.par_iter()
+                        .map(|n| 0.5 * n.mass() * n.velocity().norm_squared())
+                        .sum();
+
+                    let broken_count = elements.par_iter()
+                        .filter(|e| *e.is_broken())
+                        .count() as u64;
+
+                    let inverted_count = elements.par_iter()
+                        .filter(|e| *e.is_inverted())
+                        .count() as u64;
+
+                    // Max displacement: ‖current_pos − initial_pos‖ over all nodes
+                    let max_displacement: f32 = nodes.par_iter()
+                        .map(|n| (n.position() - n.initial_position()).norm())
+                        .reduce(|| 0.0f32, f32::max);
+
+                    // Centre-of-mass drift: ‖CoM_current − CoM_initial‖
+                    let total_mass: f32 = nodes.par_iter().map(|n| n.mass()).sum::<f32>().max(1e-12);
+                    let com_current: Vector3<f32> = nodes.par_iter()
+                        .map(|n| *n.position() * n.mass())
+                        .reduce(Vector3::zeros, |a, b| a + b)
+                        / total_mass;
+                    let com_initial: Vector3<f32> = nodes.par_iter()
+                        .map(|n| *n.initial_position() * n.mass())
+                        .reduce(Vector3::zeros, |a, b| a + b)
+                        / total_mass;
+                    let centre_of_mass_drift = (com_current - com_initial).norm();
+
                     let max_stress = *data.max_stress().index(self.stress_tensor_component);
-                    
+
                     self.analytics_history.push(AnalyticsPoint {
                         time,
                         total_strain_energy: total_strain_energy as f64,
+                        total_kinetic_energy: total_kinetic_energy as f64,
                         max_stress: max_stress as f64,
+                        broken_count,
+                        inverted_count,
+                        max_displacement: max_displacement as f64,
+                        centre_of_mass_drift: centre_of_mass_drift as f64,
                     });
-                    
+
                     // Keep last 1000 points for performance
                     if self.analytics_history.len() > 1000 {
                         self.analytics_history.remove(0);
@@ -426,7 +602,7 @@ impl Page {
                 true,
                 0.35,
             );
-            let panel_width = egui::lerp(0.0..=300.0, panel_anim);
+            let panel_width = egui::lerp(0.0..=320.0, panel_anim);
 
             let glass_fill = if ui.visuals().dark_mode {
                 egui::Color32::from_rgba_unmultiplied(16, 16, 24, 210)
@@ -437,7 +613,7 @@ impl Page {
             SidePanel::right("simulation_analytics_panel")
                 .resizable(true)
                 .default_width(panel_width)
-                .min_width(panel_width.min(300.0))
+                .min_width(panel_width.min(320.0))
                 .frame(egui::Frame::none()
                     .fill(glass_fill)
                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(99, 102, 241, 30)))
@@ -445,64 +621,109 @@ impl Page {
                 .show_inside(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.add_space(8.0);
+
+                        // ── Plot: Total Strain Energy ─────────────────────────
                         super::premium::premium_card(ui, "📊 Real-Time Analytics", |ui| {
-                        
-                        
-                        ui.label(egui::RichText::new("Total Strain Energy (J)").small().strong());
-                        Plot::new("energy_plot")
-                            .height(140.0)
-                            .allow_drag(false)
-                            .allow_zoom(false)
-                            .allow_scroll(false)
-                            .show_axes([false, true])
-                            .show(ui, |plot_ui| {
-                                let points: Vec<[f64; 2]> = self.analytics_history.iter()
-                                    .map(|p| [p.time, p.total_strain_energy])
-                                    .collect();
-                                plot_ui.line(Line::new(points).color(Color32::from_rgb(129, 140, 248)).width(2.0));
-                            });
-                        
-                        ui.add_space(12.0);
-                        
-                        ui.label(egui::RichText::new(format!("Peak Stress ({})", self.stress_tensor_component)).small().strong());
-                        Plot::new("max_stress_plot")
-                            .height(140.0)
-                            .allow_drag(false)
-                            .allow_zoom(false)
-                            .allow_scroll(false)
-                            .show_axes([false, true])
-                            .show(ui, |plot_ui| {
-                                let points: Vec<[f64; 2]> = self.analytics_history.iter()
-                                    .map(|p| [p.time, p.max_stress])
-                                    .collect();
-                                plot_ui.line(Line::new(points).color(Color32::from_rgb(248, 113, 113)).width(2.0));
-                            });
+                            ui.label(egui::RichText::new("Total Strain Energy (J)").small().strong());
+                            Plot::new("energy_plot")
+                                .height(120.0)
+                                .allow_drag(false).allow_zoom(false).allow_scroll(false)
+                                .show_axes([false, true])
+                                .show(ui, |plot_ui| {
+                                    let pts: Vec<[f64; 2]> = self.analytics_history.iter()
+                                        .map(|p| [p.time, p.total_strain_energy]).collect();
+                                    plot_ui.line(Line::new(pts)
+                                        .color(Color32::from_rgb(129, 140, 248)).width(2.0));
+                                });
+
+                            ui.add_space(10.0);
+
+                            // ── Plot: Total Kinetic Energy ────────────────────
+                            ui.label(egui::RichText::new("Total Kinetic Energy (J)").small().strong());
+                            Plot::new("kinetic_energy_plot")
+                                .height(120.0)
+                                .allow_drag(false).allow_zoom(false).allow_scroll(false)
+                                .show_axes([false, true])
+                                .show(ui, |plot_ui| {
+                                    let pts: Vec<[f64; 2]> = self.analytics_history.iter()
+                                        .map(|p| [p.time, p.total_kinetic_energy]).collect();
+                                    plot_ui.line(Line::new(pts)
+                                        .color(Color32::from_rgb(52, 211, 153)).width(2.0));
+                                });
+
+                            ui.add_space(10.0);
+
+                            // ── Plot: Peak Stress ─────────────────────────────
+                            ui.label(egui::RichText::new(
+                                format!("Peak Stress ({}) (Pa)", self.stress_tensor_component)
+                            ).small().strong());
+                            Plot::new("max_stress_plot")
+                                .height(120.0)
+                                .allow_drag(false).allow_zoom(false).allow_scroll(false)
+                                .show_axes([false, true])
+                                .show(ui, |plot_ui| {
+                                    let pts: Vec<[f64; 2]> = self.analytics_history.iter()
+                                        .map(|p| [p.time, p.max_stress]).collect();
+                                    plot_ui.line(Line::new(pts)
+                                        .color(Color32::from_rgb(248, 113, 113)).width(2.0));
+                                });
+
+                            ui.add_space(10.0);
+
+                            // ── Plot: Broken Element Count ────────────────────
+                            ui.label(egui::RichText::new("Fractured Elements").small().strong());
+                            Plot::new("broken_count_plot")
+                                .height(100.0)
+                                .allow_drag(false).allow_zoom(false).allow_scroll(false)
+                                .show_axes([false, true])
+                                .show(ui, |plot_ui| {
+                                    let pts: Vec<[f64; 2]> = self.analytics_history.iter()
+                                        .map(|p| [p.time, p.broken_count as f64]).collect();
+                                    plot_ui.line(Line::new(pts)
+                                        .color(Color32::from_rgb(251, 146, 60)).width(2.0));
+                                });
                         });
 
                         ui.add_space(12.0);
 
+                        // ── Metrics Summary Card ──────────────────────────────
                         super::premium::premium_card(ui, "📈 Metrics Summary", |ui| {
                             ui.add_space(4.0);
 
                             if let Some(latest) = self.analytics_history.last() {
-                                ui.horizontal(|ui| {
-                                    ui.label("Elapsed Time:");
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.strong(format!("{:.4} s", latest.time));
+                                let row = |ui: &mut egui::Ui, label: &str, value: String| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(label);
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| { ui.strong(value); },
+                                        );
                                     });
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Energy Density:");
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.strong(format!("{:.3e} J", latest.total_strain_energy));
-                                    });
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Peak Stress (σ):");
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.strong(Self::format_stress(latest.max_stress as f32));
-                                    });
-                                });
+                                };
+
+                                row(ui, "⏱ Elapsed Time:",
+                                    format!("{:.4} s", latest.time));
+                                row(ui, "🔋 Strain Energy:",
+                                    format!("{:.3e} J", latest.total_strain_energy));
+                                row(ui, "⚡ Kinetic Energy:",
+                                    format!("{:.3e} J", latest.total_kinetic_energy));
+
+                                // Total mechanical energy
+                                let total_energy =
+                                    latest.total_strain_energy + latest.total_kinetic_energy;
+                                row(ui, "∑ Total Energy:",
+                                    format!("{:.3e} J", total_energy));
+
+                                ui.separator();
+
+                                row(ui, "📐 Peak Stress (σ):",
+                                    Self::format_stress(latest.max_stress as f32));
+                                row(ui, "💥 Fractured Elements:",
+                                    format!("{}", latest.broken_count));
+                                row(ui, "📏 Max Displacement:",
+                                    format!("{:.4e} m", latest.max_displacement));
+                                row(ui, "🎯 CoM Drift:",
+                                    format!("{:.4e} m", latest.centre_of_mass_drift));
                             }
 
                             ui.add_space(10.0);
@@ -512,14 +733,26 @@ impl Page {
                             ui.horizontal(|ui| {
                                 if ui.button("⬇ Export CSV").clicked() {
                                     if let Some(path) = rfd::FileDialog::new()
-                                        .set_file_name("simulation_data.csv")
+                                        .set_file_name("simulation_analytics.csv")
                                         .add_filter("CSV", &["csv"])
                                         .save_file()
                                     {
-                                        let mut csv = String::from("time,strain_energy,max_stress\n");
+                                        let mut csv = String::from(
+                                            "time,strain_energy,kinetic_energy,total_energy,\
+                                             max_stress,broken_count,max_displacement,com_drift\n"
+                                        );
                                         for pt in &self.analytics_history {
-                                            csv.push_str(&format!("{:.6},{:.6},{:.6}\n",
-                                                pt.time, pt.total_strain_energy, pt.max_stress));
+                                            csv.push_str(&format!(
+                                                "{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6}\n",
+                                                pt.time,
+                                                pt.total_strain_energy,
+                                                pt.total_kinetic_energy,
+                                                pt.total_strain_energy + pt.total_kinetic_energy,
+                                                pt.max_stress,
+                                                pt.broken_count,
+                                                pt.max_displacement,
+                                                pt.centre_of_mass_drift,
+                                            ));
                                         }
                                         let _ = std::fs::write(&path, csv);
                                     }
@@ -529,6 +762,13 @@ impl Page {
                                 }
                             });
                         });
+                        ui.add_space(20.0);
+                        ui.label("Playback Speed:");
+                        ui.add(egui::Slider::new(&mut self.playback_speed, 0.1..=4.0).text("x").logarithmic(true));
+                        
+                        // Set the speed on the engine if it changed
+                        // Playback speed is now handled in the engine update loop
+
                         ui.add_space(20.0);
                     });
                 });
@@ -550,6 +790,7 @@ impl Page {
             ui,
             &mut self.config_dialog_state,
             &mut self.configure_error,
+            self.gpu_pipeline.is_some(),
         );
         if let Some(config) = config {
             self.engine.configure(config);
@@ -695,26 +936,24 @@ impl Page {
                         ui.add_space(12.0);
                     }
 
-                    // --- Visualization Settings ---
+                    // ── Visualization Settings ─────────────────────────────
                     super::premium::premium_card(ui, "👁 Visualization", |ui| {
                         ui.checkbox(&mut self.show_analytics, "Real-time Analytics HUD");
                         ui.checkbox(&mut self.auto_rotate, "Continuous Auto-Rotation");
-                        ui.checkbox(&mut self.slice_enabled, "Enable Slicing Plane");
-                        if self.slice_enabled {
-                            ui.indent("slice_indent", |ui| {
-                                ui.add(egui::Slider::new(&mut self.slice_z, -10.0..=10.0).text("Z-Offset"));
-                            });
-                        }
-                        
+
                         ui.separator();
-                        
-                        ui.checkbox(&mut self.show_stress_gradients, "Color Stress Gradients");
-                        ui.checkbox(&mut self.show_broken_elements, "Highlight Fracture Zones");
-                        ui.checkbox(&mut self.show_force_vectors, "Visualize Force Vectors");
-                        
-                        if self.show_stress_gradients {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Stress Component").small().strong());
+
+                        // 4.6 Overlay mode
+                        ui.label(egui::RichText::new("Colour Overlay").small().strong());
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.overlay_mode, OverlayMode::Stress,       "Stress");
+                            ui.radio_value(&mut self.overlay_mode, OverlayMode::VonMises,     "von Mises");
+                            ui.radio_value(&mut self.overlay_mode, OverlayMode::Displacement, "Disp.");
+                        });
+
+                        // Show stress-component picker when in Stress mode
+                        if self.overlay_mode == OverlayMode::Stress {
+                            ui.label(egui::RichText::new("Stress Component").small());
                             egui::Grid::new("stress_comp_grid").spacing([8.0, 4.0]).show(ui, |ui| {
                                 let mut count = 0;
                                 for component in nalgebra_ext::matrix3::Component::iter() {
@@ -726,6 +965,41 @@ impl Page {
                                     count += 1;
                                     if count % 3 == 0 { ui.end_row(); }
                                 }
+                            });
+                        }
+
+                        // 4.5 Colormap
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Colormap").small().strong());
+                        egui::ComboBox::from_id_source("colormap_combo")
+                            .selected_text(self.colormap.label())
+                            .show_ui(ui, |ui| {
+                                for cm in [Colormap::CoolWarm, Colormap::Viridis,
+                                           Colormap::Plasma, Colormap::Jet, Colormap::Grayscale] {
+                                    ui.selectable_value(&mut self.colormap, cm, cm.label());
+                                }
+                            });
+
+                        ui.separator();
+
+                        ui.checkbox(&mut self.show_stress_gradients, "Render Colour Overlay");
+                        ui.checkbox(&mut self.show_broken_elements, "Highlight Fracture Zones");
+                        ui.checkbox(&mut self.show_force_vectors, "Visualize Force Vectors");
+
+                        ui.separator();
+
+                        // 4.3 Slice plane — X/Y/Z axis + offset
+                        ui.checkbox(&mut self.slice_enabled, "Enable Slice Plane");
+                        if self.slice_enabled {
+                            ui.indent("slice_indent", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Axis:");
+                                    ui.radio_value(&mut self.slice_axis, SliceAxis::X, "X");
+                                    ui.radio_value(&mut self.slice_axis, SliceAxis::Y, "Y");
+                                    ui.radio_value(&mut self.slice_axis, SliceAxis::Z, "Z");
+                                });
+                                ui.add(egui::Slider::new(&mut self.slice_offset, -10.0..=10.0)
+                                    .text("Offset"));
                             });
                         }
                     });
@@ -842,6 +1116,11 @@ impl Page {
                     if broken > 0 {
                         ui.add_space(8.0);
                         ui.colored_label(egui::Color32::from_rgb(248, 113, 113), format!("💔 {broken} broken"));
+                    }
+                    let inverted = data.elements().iter().filter(|e| *e.is_inverted()).count();
+                    if inverted > 0 {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::from_rgb(251, 191, 36), format!("⚠️ {inverted} inverted"));
                     }
                 }
             });
@@ -1240,21 +1519,48 @@ impl Page {
             FramePlotHoverResponse::Noop => response,
             FramePlotHoverResponse::ElementIndex(index) => response.on_hover_ui_at_pointer(|ui| {
                 let element = &frame.data().elements()[index];
+                
+                ui.label(egui::RichText::new(format!("Element {}", index)).strong());
+                ui.separator();
+                
                 ui.label(Self::format_stress(
                     *element.stress().index(self.stress_tensor_component),
                 ));
-                ui.label(format!("Strain energy: {:.2}", element.strain_energy()));
-                ui.label("Click to plot stress");
+                
+                // Add Von Mises stress to tooltip
+                let s = element.stress();
+                let sxx = s[(0,0)]; let syy = s[(1,1)]; let szz = s[(2,2)];
+                let sxy = s[(0,1)]; let syz = s[(1,2)]; let sxz = s[(0,2)];
+                let vm = (0.5 * ((sxx-syy).powi(2) + (syy-szz).powi(2) + (szz-sxx).powi(2))
+                  + 3.0*(sxy*sxy + syz*syz + sxz*sxz)).sqrt();
+                ui.label(egui::RichText::new(format!("Von Mises: {:.2e} Pa", vm)).weak());
+
+                ui.label(format!("Strain energy: {:.3e} J", element.strain_energy()));
+                
+                if *element.is_broken() {
+                    ui.label(egui::RichText::new("⚠️ Fractured").color(Color32::RED));
+                } else {
+                    ui.label(egui::RichText::new("✅ Intact").color(Color32::GREEN));
+                }
+                
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Click to plot stress series").small().italics());
             }),
             FramePlotHoverResponse::VertexIndex(index) => response.on_hover_ui_at_pointer(|ui| {
                 let node = &frame.data().nodes()[index];
-                ui.label(format!(
-                    "Position: {:.2}i + {:.2}j + {:.2}k",
-                    node.position().x,
-                    node.position().y,
-                    node.position().z
-                ));
-                ui.label("Click to plot displacement");
+                
+                ui.label(egui::RichText::new(format!("Node {}", index)).strong());
+                ui.separator();
+                
+                let p = node.position();
+                let d = p - node.initial_position();
+                ui.label(format!("Position: {:.2}i + {:.2}j + {:.2}k", p.x, p.y, p.z));
+                ui.label(format!("Displacement: {:.3e} m", d.norm()));
+                ui.label(format!("Velocity: {:.3e} m/s", node.velocity().norm()));
+                ui.label(format!("Net Force: {:.3e} N", node.force().norm()));
+                
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Click to plot displacement series").small().italics());
             }),
         };
 
@@ -1317,16 +1623,8 @@ impl Page {
         projector: &Projector
     ) -> FramePlotHoverResponse {
         puffin::profile_function!();
-        let result = if self.show_stress_gradients {
-            self.plot_stress_gradients_optimized(ui, data, projected_nodes)
-        } else {
-            ui.points(
-                Points::new(projected_nodes.to_vec())
-                    .radius(1.0)
-                    .color(super::on_primary_color(ui.ctx())),
-            );
-            FramePlotHoverResponse::Noop
-        };
+        
+        let result = self.plot_mesh_optimized(ui, data, projected_nodes);
         
         if self.show_force_vectors {
             self.plot_force_vectors_optimized(ui, data, projected_nodes, projector);
@@ -1337,118 +1635,173 @@ impl Page {
         result
     }
 
-    fn plot_stress_gradients_optimized(
+    fn plot_mesh_optimized(
         &self, 
         ui: &mut PlotUi, 
         data: &ExportData,
         projected_nodes: &[[f64; 2]]
     ) -> FramePlotHoverResponse {
         puffin::profile_function!();
-        let min_stress = *data.min_stress().index(self.stress_tensor_component);
-        let max_stress = *data.max_stress().index(self.stress_tensor_component);
-        let stress_range = max_stress - min_stress;
+        let stress_comp = self.stress_tensor_component;
+        let min_stress = *data.min_stress().index(stress_comp);
+        let max_stress = *data.max_stress().index(stress_comp);
+        let stress_range = (max_stress - min_stress).max(1e-10);
 
+        // Max values for normalisation
+        let max_disp: f32 = if self.overlay_mode == OverlayMode::Displacement {
+            data.nodes().iter()
+                .map(|n| (n.position() - n.initial_position()).norm())
+                .fold(0.0f32, f32::max)
+                .max(1e-10)
+        } else { 1.0 };
+
+        let von_mises_of = |s: &Matrix3<f32>| -> f32 {
+            let sxx = s[(0,0)]; let syy = s[(1,1)]; let szz = s[(2,2)];
+            let sxy = s[(0,1)]; let syz = s[(1,2)]; let sxz = s[(0,2)];
+            (0.5 * ((sxx-syy).powi(2) + (syy-szz).powi(2) + (szz-sxx).powi(2))
+              + 3.0*(sxy*sxy + syz*syz + sxz*sxz)).sqrt()
+        };
+        let max_vm: f32 = if self.overlay_mode == OverlayMode::VonMises {
+            data.elements().iter()
+                .map(|e| von_mises_of(e.stress()))
+                .fold(0.0f32, f32::max)
+                .max(1e-10)
+        } else { 1.0 };
+        
         let mut hover_result = FramePlotHoverResponse::Noop;
         let pointer_coords = ui.pointer_coordinate();
 
-        for (index, element) in data.elements().iter().enumerate() {
-            let is_broken = *element.is_broken();
-            if is_broken && !self.show_broken_elements {
-                continue;
-            }
+        // 1. Adaptive Clipping: Calculate a limit to hide exploding nodes while showing the model.
+        let mut radii: Vec<f64> = projected_nodes.iter()
+            .map(|p| (p[0]*p[0] + p[1]*p[1]).sqrt())
+            .filter(|r| r.is_finite())
+            .collect();
+        
+        let clip_limit = if !radii.is_empty() {
+            radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let median_radius = radii[radii.len() / 2];
+            (median_radius * 3.5).max(10.0) // Tightened clipping to 3.5x to prevent numerical instability
+        } else {
+            1000.0
+        };
 
-            let indices = element.indices();
-            
-            if self.slice_enabled {
+        // 2. Prepare and sort elements by depth
+        let mut sorted_elements: Vec<_> = data.elements().iter().enumerate()
+            .filter(|(_, element)| {
+                if *element.is_broken() && !self.show_broken_elements {
+                    return false;
+                }
+                
+                let indices = element.indices();
+                for &i in indices {
+                    let p = projected_nodes[i];
+                    if !p[0].is_finite() || !p[1].is_finite() || p[0].abs() > clip_limit || p[1].abs() > clip_limit {
+                        return false;
+                    }
+                }
+
+                if self.slice_enabled {
+                    let p0 = data.node_position(indices[0]);
+                    let p1 = data.node_position(indices[1]);
+                    let p2 = data.node_position(indices[2]);
+                    let p3 = data.node_position(indices[3]);
+                    let coord = match self.slice_axis {
+                        SliceAxis::X => (p0[0] + p1[0] + p2[0] + p3[0]) / 4.0,
+                        SliceAxis::Y => (p0[1] + p1[1] + p2[1] + p3[1]) / 4.0,
+                        SliceAxis::Z => (p0[2] + p1[2] + p2[2] + p3[2]) / 4.0,
+                    };
+                    if coord < self.slice_offset { return false; }
+                }
+                true
+            })
+            .map(|(index, element)| {
+                let indices = element.indices();
                 let z_avg = (data.node_position(indices[0])[2] + 
                              data.node_position(indices[1])[2] + 
                              data.node_position(indices[2])[2] + 
                              data.node_position(indices[3])[2]) / 4.0;
-                if z_avg < self.slice_z {
-                    continue;
-                }
-            }
+                
+                let (_sy, cy) = self.rotation_y.sin_cos();
+                let view_z = z_avg * cy;
+                (index, element, view_z)
+            })
+            .collect();
+
+        sorted_elements.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+
+        // 3. Draw elements
+        let on_primary = super::on_primary_color(ui.ctx());
+        // Matte premium finish for solid mode (less transparent, more contrast)
+        let default_fill = egui::Color32::from_gray(160).linear_multiply(0.85); 
+        let default_stroke = egui::Stroke::new(0.3, on_primary.linear_multiply(0.4));
+
+        for (index, element, view_z) in sorted_elements {
+            let is_broken = *element.is_broken();
+            let indices = element.indices();
 
             let p0 = projected_nodes[indices[0]];
             let p1 = projected_nodes[indices[1]];
             let p2 = projected_nodes[indices[2]];
             let p3 = projected_nodes[indices[3]];
 
-            let color = if is_broken {
-                // Broken elements: animated pulsing red
+            let (color, stroke) = if !self.show_stress_gradients {
+                (default_fill, default_stroke)
+            } else if is_broken {
                 let t = ui.ctx().input(|i| i.time) as f32;
                 let pulse = (t * 3.0).sin() * 0.5 + 0.5;
-                let alpha = (80.0 + pulse * 60.0) as u8;
-                egui::Color32::from_rgba_unmultiplied(220, 30, 30, alpha)
+                let alpha = (120.0 + pulse * 80.0) as u8;
+                (egui::Color32::from_rgba_unmultiplied(248, 113, 113, alpha), egui::Stroke::new(0.5, Color32::DARK_RED))
             } else {
-                let stress = *element.stress().index(self.stress_tensor_component);
-                let t = if stress_range == 0.0 { 1.0 } else { (max_stress - stress) / stress_range };
-
-                // Base hue from stress (blue=low, red=high)
-                let base_hsv = Hsva {
-                    h: egui::lerp(0.0..=(2.0 / 3.0), t),
-                    s: 0.9,
-                    v: 1.0,
-                    a: 1.0,
+                let t = match self.overlay_mode {
+                    OverlayMode::Stress => {
+                        ((*element.stress().index(stress_comp)) - min_stress) / stress_range
+                    }
+                    OverlayMode::VonMises => {
+                        von_mises_of(element.stress()) / max_vm
+                    }
+                    OverlayMode::Displacement => {
+                        let ni = element.indices();
+                        let d: f32 = ni.iter()
+                            .map(|&i| (data.nodes()[i].position() - data.nodes()[i].initial_position()).norm())
+                            .sum::<f32>() / 4.0;
+                        d / max_disp
+                    }
                 };
-                let base: egui::Color32 = base_hsv.into();
-
-                // Depth-based ambient occlusion: compute average z of element in world space
-                let z0 = data.node_position(indices[0])[2];
-                let z1 = data.node_position(indices[1])[2];
-                let z2 = data.node_position(indices[2])[2];
-                let z3 = data.node_position(indices[3])[2];
-                let avg_z = (z0 + z1 + z2 + z3) / 4.0;
-
-                // Rotate z by current view angle to get view-space depth
-                let (_sy, cy) = self.rotation_y.sin_cos();
-                let view_z = avg_z * cy; // simplified depth in view space
-
-                let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.55, 1.0);
-
-                let brightness = depth_factor; // we skip face lighting since we cull backfaces
-
+                let t_f = if t.is_finite() { t } else { 0.0 };
+                let base = self.colormap.map(t_f.clamp(0.0, 1.0));
+                let view_z_f = if view_z.is_finite() { view_z as f32 } else { 0.0 };
+                let depth_factor = (view_z_f * 0.5 + 0.5).clamp(0.55, 1.0);
                 let [r, g, b, a] = base.to_array();
-                egui::Color32::from_rgba_unmultiplied(
-                    (r as f32 * brightness) as u8,
-                    (g as f32 * brightness) as u8,
-                    (b as f32 * brightness) as u8,
+                let fill = egui::Color32::from_rgba_unmultiplied(
+                    (r as f32 * depth_factor) as u8,
+                    (g as f32 * depth_factor) as u8,
+                    (b as f32 * depth_factor) as u8,
                     a,
-                )
+                );
+                (fill, egui::Stroke::NONE)
             };
 
-            let faces = [
-                [p0, p1, p2],
-                [p0, p2, p3],
-                [p0, p3, p1],
-                [p1, p3, p2],
-            ];
-
-            let stroke = Stroke::new(if is_broken { 0.5 } else { 0.35 }, 
-                                     if is_broken { Color32::DARK_RED } else { super::on_primary_color(ui.ctx()) });
-
-            for face in faces {
+            let faces = [[p0, p1, p2], [p0, p2, p3], [p0, p3, p1], [p1, p3, p2]];
+            
+            for face in &faces {
+                // Backface culling
                 let edge1_x = face[1][0] - face[0][0];
                 let edge1_y = face[1][1] - face[0][1];
                 let edge2_x = face[2][0] - face[0][0];
                 let edge2_y = face[2][1] - face[0][1];
                 let normal_z = edge1_x * edge2_y - edge1_y * edge2_x;
 
-                // Draw only the faces with positive projected area.
-                // Because a tetrahedron is a closed surface, exactly 1 or 2 faces 
-                // will have positive area, forming the exact convex 2D silhouette.
                 if normal_z > 0.0 {
-                    ui.polygon(
-                        Polygon::new(face.to_vec())
-                            .stroke(stroke)
-                            .fill_color(color),
-                    );
+                    ui.polygon(egui_plot::Polygon::new(face.to_vec())
+                        .fill_color(color)
+                        .stroke(stroke));
                 }
             }
-
+            
+            // Hover detection with numerical safety
             if let Some(coords) = pointer_coords {
-                if matches!(hover_result, FramePlotHoverResponse::Noop) {
-                    let p = [coords.x as f32, coords.y as f32];
+                let p = [coords.x as f32, coords.y as f32];
+                if p[0].is_finite() && p[1].is_finite() {
                     let pf0 = [p0[0] as f32, p0[1] as f32];
                     let pf1 = [p1[0] as f32, p1[1] as f32];
                     let pf2 = [p2[0] as f32, p2[1] as f32];
@@ -1463,6 +1816,7 @@ impl Page {
                 }
             }
         }
+        
         hover_result
     }
 
@@ -1498,8 +1852,40 @@ impl Page {
     /// Draw a stress colorbar in the top-right corner of the plot
     fn plot_colorbar(&self, ui: &mut PlotUi, data: &ExportData) {
         puffin::profile_function!();
-        let min_stress = *data.min_stress().index(self.stress_tensor_component);
-        let max_stress = *data.max_stress().index(self.stress_tensor_component);
+        
+        let bounds = ui.plot_bounds();
+        if !bounds.min()[0].is_finite() || !bounds.max()[0].is_finite() || 
+           !bounds.min()[1].is_finite() || !bounds.max()[1].is_finite() {
+            return;
+        }
+
+        let (min_val, max_val, title) = match self.overlay_mode {
+            OverlayMode::Stress => {
+                let min_stress = *data.min_stress().index(self.stress_tensor_component);
+                let max_stress = *data.max_stress().index(self.stress_tensor_component);
+                (min_stress, max_stress, format!("Stress ({})", self.stress_tensor_component))
+            }
+            OverlayMode::VonMises => {
+                let von_mises_of = |s: &Matrix3<f32>| -> f32 {
+                    let sxx = s[(0,0)]; let syy = s[(1,1)]; let szz = s[(2,2)];
+                    let sxy = s[(0,1)]; let syz = s[(1,2)]; let sxz = s[(0,2)];
+                    (0.5 * ((sxx-syy).powi(2) + (syy-szz).powi(2) + (szz-sxx).powi(2))
+                      + 3.0*(sxy*sxy + syz*syz + sxz*sxz)).sqrt()
+                };
+                let max_vm: f32 = data.elements().iter()
+                    .map(|e| von_mises_of(e.stress()))
+                    .fold(0.0f32, f32::max)
+                    .max(1e-10);
+                (0.0, max_vm, "von Mises (Pa)".to_string())
+            }
+            OverlayMode::Displacement => {
+                let max_disp: f32 = data.nodes().iter()
+                    .map(|n| (n.position() - n.initial_position()).norm())
+                    .fold(0.0f32, f32::max)
+                    .max(1e-10);
+                (0.0, max_disp, "Disp. (m)".to_string())
+            }
+        };
 
         // Draw 20 stacked colored rectangles to form a gradient bar
         let steps = 20usize;
@@ -1511,9 +1897,8 @@ impl Page {
         let step_h = (bar_y_max - bar_y_min) / steps as f64;
 
         for i in 0..steps {
-            let t = i as f64 / (steps - 1) as f64;
-            // t=0 → red (high stress), t=1 → blue (low stress)
-            let color = Hsva { h: egui::lerp(0.0..=(2.0_f32 / 3.0), t as f32), s: 1.0, v: 1.0, a: 0.9 };
+            let t = i as f32 / (steps - 1) as f32;
+            let color = self.colormap.map(t);
             let y_bot = bar_y_min + step_h * i as f64;
             let y_top = y_bot + step_h;
             ui.polygon(
@@ -1527,14 +1912,24 @@ impl Page {
         }
 
         // Labels at top (max) and bottom (min)
-        let fmt = |v: f32| Self::format_stress(v);
+        let fmt = |v: f32| {
+            if self.overlay_mode == OverlayMode::Displacement {
+                format!("{:.3e}", v)
+            } else {
+                Self::format_stress(v).replace("Stress: ", "")
+            }
+        };
+        ui.text(egui_plot::Text::new(
+            PlotPoint::new(bar_x_min, bar_y_max + step_h * 1.5),
+            egui::RichText::new(title).size(10.0).strong(),
+        ));
         ui.text(egui_plot::Text::new(
             PlotPoint::new(bar_x_min, bar_y_max),
-            egui::RichText::new(fmt(max_stress)).size(9.0).strong(),
+            egui::RichText::new(fmt(max_val)).size(9.0).strong(),
         ));
         ui.text(egui_plot::Text::new(
             PlotPoint::new(bar_x_min, bar_y_min),
-            egui::RichText::new(fmt(min_stress)).size(9.0).strong(),
+            egui::RichText::new(fmt(min_val)).size(9.0).strong(),
         ));
     }
 
@@ -1543,6 +1938,7 @@ impl Page {
         ui: &mut Ui,
         dialog_state: &mut Option<config_dialog::State>,
         configure_error: &mut Option<String>,
+        gpu_available: bool,
     ) -> Option<Box<Config>> {
         if let Some(err) = configure_error {
             if error_dialog::show(err, ui.ctx()).closed() {
@@ -1552,6 +1948,7 @@ impl Page {
         }
 
         let mut state = dialog_state.take()?;
+        state.set_gpu_available(gpu_available);
         use config_dialog::Response;
         match config_dialog::show(&mut state, ui.ctx()) {
             Response::Noop => {

@@ -961,6 +961,7 @@ name = "cpd"
 version = "0.32.0"
 dependencies = [
  "cgal",
+ "cpd-wgpu",
  "derive-getters",
  "function",
  "fxhash",
@@ -978,7 +979,6 @@ name = "cpd-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "cpd",
  "futures-intrusive",
  "nalgebra",
  "pollster",
@@ -3426,9 +3426,11 @@ dependencies = [
 name = "simulator"
 version = "0.25.1"
 dependencies = [
+ "anyhow",
  "cgal",
  "const_format",
  "cpd",
+ "cpd-wgpu",
  "csv",
  "derive-getters",
  "directories",
@@ -3449,6 +3451,7 @@ dependencies = [
  "nalgebra-ext",
  "paste",
  "pathdiff",
+ "pollster",
  "pot",
  "pretty_env_logger",
  "puffin",

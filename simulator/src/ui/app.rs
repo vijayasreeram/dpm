@@ -65,6 +65,8 @@ pub struct App {
     error: Option<String>,
     theme: Theme,
     show_project_panel: bool,
+    #[serde(skip)]
+    gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
 }
 
 impl Default for App {
@@ -79,6 +81,7 @@ impl Default for App {
             error: None,
             theme: Theme::default(),
             show_project_panel: true,
+            gpu_pipeline: None,
         }
     }
 }
@@ -188,6 +191,18 @@ impl App {
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
             .unwrap_or_default();
         app.update_theme(&cc.egui_ctx);
+        
+        // Initialize GPU pipeline if not already present
+        if app.gpu_pipeline.is_none() {
+            app.gpu_pipeline = pollster::block_on(cpd_wgpu::ComputePipeline::new())
+                .map(std::sync::Arc::new);
+            if app.gpu_pipeline.is_some() {
+                log::info!("GPU acceleration initialized successfully.");
+            } else {
+                log::warn!("GPU acceleration not available on this system.");
+            }
+        }
+        
         app
     }
 
@@ -955,6 +970,7 @@ impl App {
 
     fn add_contents(&mut self, ui: &mut Ui) {
         puffin::profile_function!();
+        let gpu_pipeline = self.gpu_pipeline.clone();
         let Some(page_data) = self.page_data() else {
             ui.centered_and_justified(|ui| {
                 ui.heading("Select a project from the side panel!");
@@ -973,7 +989,7 @@ impl App {
         }
 
         ui.vertical_centered_justified(|ui| {
-            page_data.page = mem::take(&mut page_data.page).add_contents(ui);
+            page_data.page = mem::take(&mut page_data.page).add_contents(ui, gpu_pipeline);
         });
     }
 

@@ -138,14 +138,15 @@ impl<T: RefreshToken> Worker<T> {
             .as_ref()
             .expect("Sender is present")
             .send(command)
-            .map_err(|_| {
-                self.handle
+            .unwrap_or_else(|_| {
+                let err = self
+                    .handle
                     .take()
                     .expect("Handle should be present")
                     .join()
-                    .expect_err("Sender should be dropped only if worker thread has panicked")
+                    .expect_err("Sender should be dropped only if worker thread has panicked");
+                std::panic::resume_unwind(err)
             })
-            .unwrap()
     }
 
     fn command_queue(

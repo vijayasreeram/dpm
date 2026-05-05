@@ -7,7 +7,16 @@ use std::{
     fs, iter,
     path::{Path, PathBuf},
 };
+use strum::{AsRefStr, Display, EnumIter};
 use typed_builder::TypedBuilder;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Display, EnumIter, AsRefStr)]
+pub enum ExportFormat {
+    #[default]
+    Csv,
+    Pot,
+}
 
 #[derive(Debug, Clone, Getters, TypedBuilder)]
 pub struct ExportConfig {
@@ -15,6 +24,8 @@ pub struct ExportConfig {
     export_stress_components: EnumMap<Component, bool>,
     export_period: u128,
     export_path: PathBuf,
+    #[builder(default)]
+    export_format: ExportFormat,
 }
 
 pub fn mesh(mesh: &Mesh, path: &Path) -> csv::Result<()> {
@@ -26,8 +37,22 @@ pub fn mesh(mesh: &Mesh, path: &Path) -> csv::Result<()> {
     faces.iter().try_for_each(|face| writer.serialize(face.0))
 }
 
-pub fn data(data: &cpd::ExportData, config: &ExportConfig, time_step: u128) -> csv::Result<()> {
+pub fn data(data: &cpd::ExportData, config: &ExportConfig, time_step: u128) -> anyhow::Result<()> {
     fs::create_dir_all(&config.export_path)?;
+    match config.export_format {
+        ExportFormat::Csv => export_csv(data, config, time_step),
+        ExportFormat::Pot => export_pot(data, config, time_step),
+    }
+}
+
+fn export_pot(data: &cpd::ExportData, config: &ExportConfig, time_step: u128) -> anyhow::Result<()> {
+    let path = config.export_path.join(format!("Data_{time_step}.pot"));
+    let file = fs::File::create(path)?;
+    pot::to_writer(data, file)?;
+    Ok(())
+}
+
+fn export_csv(data: &cpd::ExportData, config: &ExportConfig, time_step: u128) -> anyhow::Result<()> {
     if config.export_points {
         let mut writer = WriterBuilder::default()
             .buffer_capacity(data.nodes().len())
@@ -79,5 +104,6 @@ pub fn data(data: &cpd::ExportData, config: &ExportConfig, time_step: u128) -> c
                 .chain(iter::once(element.is_broken().to_string()))
                 .collect::<Vec<_>>()
         })
-        .try_for_each(|record| writer.write_record(record))
+        .try_for_each(|record| writer.write_record(record))?;
+    Ok(())
 }

@@ -15,8 +15,7 @@ pub fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         ));
     }
     if !from.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
+        return Err(io::Error::other(
             format!("Path {} is not a directory", from.display()),
         ));
     }

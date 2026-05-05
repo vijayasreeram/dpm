@@ -69,9 +69,10 @@ pub struct Config {
     cpd_config: CpdConfig,
     refresh_period: u128,
     export_config: Option<ExportConfig>,
+    use_gpu: bool,
 }
 
-pub use export::ExportConfig;
+pub use export::{ExportConfig, ExportFormat};
 
 #[derive(Debug, Clone, Getters)]
 pub struct PlotItems {
@@ -116,6 +117,7 @@ pub struct Engine<T: RefreshToken> {
     plot_items: PlotItems,
     worker: Worker<T>,
     refresh_token_set: bool,
+    gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
 }
 
 pub fn optimal_time_delta(density: f64, elasticity_modulus: f64, mesh: &Mesh) -> Option<f64> {
@@ -173,8 +175,14 @@ pub struct Senders {
     error_sender: state_channel::Sender<String>,
 }
 
+struct ExportTask {
+    data: ExportData,
+    config: ExportConfig,
+    time_step: u128,
+}
+
 impl<T: RefreshToken> Engine<T> {
-    pub fn new(project_data: Data<WithMesh>, senders: Senders) -> Self {
+    pub fn new(project_data: Data<WithMesh>, senders: Senders, gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>) -> Self {
         let computer = Self::new_computer(
             &project_data.state().mesh,
             &project_data.state().boundary_conditions,
@@ -188,9 +196,11 @@ impl<T: RefreshToken> Engine<T> {
                 state.mesh.clone(),
                 State::Unconfigured,
                 senders,
+                gpu_pipeline.clone(),
             ),
             project_data,
             refresh_token_set: false,
+            gpu_pipeline,
         }
     }
 
@@ -201,16 +211,20 @@ impl<T: RefreshToken> Engine<T> {
             .map(|(vertex_index, boundary_ids)| {
                 let condition = boundary_ids
                     .iter()
-                    .map(|id| match &boundary_conditions[id] {
-                        BoundaryCondition::Free => BoundaryCondition::Free,
-                        BoundaryCondition::Force(force) => {
-                            // Distribute force between all particles on the boundary
-                            BoundaryCondition::Force(force.map(|f| {
-                                f.scale_amplitude(1.0 / mesh.boundary_point_map()[id].len() as f32)
-                            }))
-                        }
-                        BoundaryCondition::Displacement(displacement) => {
-                            BoundaryCondition::Displacement(displacement.clone())
+                    .map(|id| {
+                        let bc = boundary_conditions.get(id).unwrap_or(&BoundaryCondition::Free);
+                        match bc {
+                            BoundaryCondition::Free => BoundaryCondition::Free,
+                            BoundaryCondition::Force(force) => {
+                                // Distribute force between all particles on the boundary
+                                let count = mesh.boundary_point_map().get(id).map(|v| v.len()).unwrap_or(1);
+                                BoundaryCondition::Force(force.map(|f| {
+                                    f.scale_amplitude(1.0 / count as f32)
+                                }))
+                            }
+                            BoundaryCondition::Displacement(displacement) => {
+                                BoundaryCondition::Displacement(displacement.clone())
+                            }
                         }
                     })
                     .sum();
@@ -228,6 +242,7 @@ impl<T: RefreshToken> Engine<T> {
     pub fn new_with_cpd_data(
         project_data: Data<WithCpdExportData>,
         senders: Senders,
+        gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
     ) -> Result<Self, String> {
         let (project_data, export_data) = project_data.without_export_data();
         use computer::ImportResult;
@@ -237,6 +252,7 @@ impl<T: RefreshToken> Engine<T> {
                     .cpd_config(cpd_config)
                     .refresh_period(1)
                     .export_config(None)
+                    .use_gpu(false)
                     .build(),
             ))
         };
@@ -267,9 +283,10 @@ impl<T: RefreshToken> Engine<T> {
         let pstate = project_data.state();
         Ok(Self {
             plot_items: PlotItems::from(&pstate.boundary_conditions),
-            worker: Worker::new(computer, config, pstate.mesh.clone(), state, senders),
+            worker: Worker::new(computer, config, pstate.mesh.clone(), state, senders, gpu_pipeline.clone()),
             project_data,
             refresh_token_set: false,
+            gpu_pipeline,
         })
     }
 
@@ -377,7 +394,9 @@ struct RunArgs<T> {
     refresh_token: T,
     mesh: Arc<Mesh>,
     command_receiver: mpsc::Receiver<Command<T>>,
+    export_tx: mpsc::Sender<ExportTask>,
     senders: Senders,
+    gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
 }
 
 type ConfigureResult = Result<Computer, (Computer, String)>;
@@ -389,8 +408,21 @@ impl<T: RefreshToken> Worker<T> {
         mesh: Arc<Mesh>,
         state: State,
         senders: Senders,
+        gpu_pipeline: Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
     ) -> Self {
         let (command_sender, command_receiver) = mpsc::channel();
+        let (export_tx, export_rx) = mpsc::channel::<ExportTask>();
+        
+        // Spawn Exporter Thread
+        let error_sender = senders.error_sender.clone();
+        thread::spawn(move || {
+            while let Ok(task) = export_rx.recv() {
+                if let Err(err) = export::data(&task.data, &task.config, task.time_step) {
+                    let _ = error_sender.send(format!("Failed to export data: {err}"));
+                }
+            }
+        });
+
         Self {
             command_sender,
             handle: {
@@ -401,7 +433,9 @@ impl<T: RefreshToken> Worker<T> {
                     refresh_token: T::default(),
                     mesh,
                     command_receiver,
+                    export_tx,
                     senders,
+                    gpu_pipeline,
                 };
                 Some(thread::spawn(move || Self::run(run_args)))
             },
@@ -420,6 +454,8 @@ impl<T: RefreshToken> Worker<T> {
                         run_args.computer,
                         &mut run_args.config,
                         &run_args.mesh,
+                        &run_args.export_tx,
+                        &run_args.gpu_pipeline,
                     );
                     run_args.computer = match result {
                         Ok(computer) => computer,
@@ -461,6 +497,7 @@ impl<T: RefreshToken> Worker<T> {
                             .config
                             .as_ref()
                             .expect("Config should be present at InProgress state"),
+                        &run_args.export_tx,
                     );
                     if frame
                         .and_then(|frame| senders.frame_sender.send(frame).err())
@@ -515,6 +552,8 @@ impl<T: RefreshToken> Worker<T> {
         computer: Computer,
         config: &mut Option<Box<Config>>,
         mesh: &Mesh,
+        _export_tx: &mpsc::Sender<ExportTask>,
+        gpu_pipeline: &Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
     ) -> ConfigureResult {
         let computer = match command {
             Command::SetRefreshToken(token) => {
@@ -522,7 +561,7 @@ impl<T: RefreshToken> Worker<T> {
                 computer
             }
             Command::Configure(in_config) => {
-                let result = Self::configure(config, &in_config, computer, mesh);
+                let result = Self::configure(config, &in_config, computer, mesh, gpu_pipeline);
                 if result.is_ok() {
                     *state = State::Paused;
                     *config = Some(in_config);
@@ -614,6 +653,7 @@ impl<T: RefreshToken> Worker<T> {
         in_config: &Config,
         computer: Computer,
         mesh: &Mesh,
+        gpu_pipeline: &Option<std::sync::Arc<cpd_wgpu::ComputePipeline>>,
     ) -> ConfigureResult {
         let changed_export_path =
             Self::diff_export_path(config.as_ref().map(|b| b.deref()), in_config);
@@ -655,12 +695,24 @@ impl<T: RefreshToken> Worker<T> {
                 Computer::InProgress(_) | Computer::Done(_) => unreachable!(),
             },
         };
+
+        // Update GPU pipeline based on config
+        let mut computer = computer;
+        let pipe = if *in_config.use_gpu() { gpu_pipeline.clone() } else { None };
+        match &mut computer {
+            Computer::InProgress(c) => {
+                c.set_gpu_pipeline(pipe);
+            }
+            _ => {}
+        }
+        
         Ok(computer)
     }
 
     fn advance_simulation(
         computer: computer::Computer<computer::InProgress>,
         config: &Config,
+        export_tx: &mpsc::Sender<ExportTask>,
     ) -> (Option<Frame>, Computer, Option<String>) {
         use computer::AdvanceResult;
         match computer.advance() {
@@ -678,10 +730,16 @@ impl<T: RefreshToken> Worker<T> {
                     let frame = frame!(computer);
                     let error = export
                         .then(|| {
-                            export::data(frame.data(), export_config.unwrap(), time_step).err()
+                            export_tx
+                                .send(ExportTask {
+                                    data: frame.data().clone(),
+                                    config: export_config.unwrap().clone(),
+                                    time_step,
+                                })
+                                .err()
                         })
                         .flatten()
-                        .map(|err| format!("Failed to export data {err}"));
+                        .map(|err| format!("Failed to queue export task: {err}"));
                     (Some(frame), computer, error)
                 } else {
                     (None, computer, None)
@@ -694,8 +752,16 @@ impl<T: RefreshToken> Worker<T> {
                 let error = config
                     .export_config()
                     .as_ref()
-                    .and_then(|config| export::data(frame.data(), config, time_step).err())
-                    .map(|err| format!("Failed to export data {err}"));
+                    .and_then(|config| {
+                        export_tx
+                            .send(ExportTask {
+                                data: frame.data().clone(),
+                                config: config.clone(),
+                                time_step,
+                            })
+                            .err()
+                    })
+                    .map(|err| format!("Failed to queue export task: {err}"));
                 (Some(frame), computer, error)
             }
         }
@@ -704,13 +770,14 @@ impl<T: RefreshToken> Worker<T> {
     fn send_command(&mut self, command: Command<T>) {
         self.command_sender
             .send(command)
-            .map_err(|_| {
-                self.handle
+            .unwrap_or_else(|_| {
+                let err = self
+                    .handle
                     .take()
                     .expect("Handle should be present")
                     .join()
-                    .expect_err("Sender should be dropped only if worker thread has panicked")
+                    .expect_err("Sender should be dropped only if worker thread has panicked");
+                std::panic::resume_unwind(err)
             })
-            .unwrap()
     }
 }

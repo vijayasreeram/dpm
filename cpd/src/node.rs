@@ -63,17 +63,29 @@ impl Node {
         damping_constant: f32,
         time_delta: f32,
     ) {
+        // Numerical Safeguard: Sanitize force to prevent NaN propagation
+        let force = if force.iter().all(|f| f.is_finite()) {
+            force
+        } else {
+            Vector3::zeros()
+        };
         self.force = force;
+
         macro_rules! velocity_delta {
-            ($mass:expr, $force:expr, $velocity:expr) => {
-                (($force - $velocity * damping_constant) * time_delta) / $mass
-            };
+            ($mass:expr, $force:expr, $velocity:expr) => {{
+                // Numerical Safeguard: Ensure mass is sufficient for stability
+                let mass = $mass.max(1e-6); 
+                // Rayleigh mass-proportional damping: F_damp = alpha * mass * v
+                let f_damp = $velocity * (damping_constant * mass);
+                (($force - f_damp) * time_delta) / mass
+            }};
         }
         let time = iterations as f32 * time_delta;
         macro_rules! update_pos_and_velocity {
             ($node:expr) => {{
-                $node.velocity =
-                    $node.velocity + velocity_delta!($node.mass(), $node.force, $node.velocity);
+                let v_delta = velocity_delta!($node.mass(), $node.force, $node.velocity);
+                $node.velocity += v_delta;
+                
                 let position: Vector3<f32> = $node.position() + $node.velocity * time_delta;
                 $node.position_time_series.set_or_push(time, position);
             }};
@@ -83,8 +95,8 @@ impl Node {
                 let mut position: Vector3<f32> = *node.position();
                 macro_rules! update_pos_and_velocity_comp {
                     ( $comp:ident ) => {{
-                        node.velocity.$comp = node.velocity.$comp
-                            + velocity_delta!(node.mass(), node.force.$comp, node.velocity.$comp);
+                        let v_delta = velocity_delta!(node.mass(), node.force.$comp, node.velocity.$comp);
+                        node.velocity.$comp += v_delta;
                         position.$comp += node.velocity.$comp * time_delta;
                     }};
                 }
@@ -93,8 +105,10 @@ impl Node {
                         if let Some(x) = f.of(time) {
                             position.x = node.initial_position.x + x;
                         }
-                        update_pos_and_velocity_comp!(y);
-                        update_pos_and_velocity_comp!(z);
+                        node.velocity.y += velocity_delta!(node.mass(), node.force.y, node.velocity.y);
+                        node.velocity.z += velocity_delta!(node.mass(), node.force.z, node.velocity.z);
+                        position.y += node.velocity.y * time_delta;
+                        position.z += node.velocity.z * time_delta;
                     }
                     Displacement::Y(f) => {
                         if let Some(y) = f.of(time) {
@@ -174,14 +188,12 @@ pub struct NodeData {
     pub(crate) velocity: Vector3<f32>,
     initial_velocity: Vector3<f32>,
     initial_position: Vector3<f32>,
-    incident_faces: Box<[usize]>,
     mass: f32,
 }
 
 impl NodeData {
     fn new(
         position: Vector3<f32>,
-        incident_faces: Box<[usize]>,
         mass: f32,
         initial_velocity: Vector3<f32>,
     ) -> Self {
@@ -191,7 +203,6 @@ impl NodeData {
             velocity: initial_velocity,
             initial_velocity,
             initial_position: position,
-            incident_faces,
             mass,
         }
     }
@@ -200,20 +211,16 @@ impl NodeData {
         self.position_time_series.latest()
     }
 
-    pub(crate) fn initial_position(&self) -> &Vector3<f32> {
+    pub fn initial_position(&self) -> &Vector3<f32> {
         &self.initial_position
     }
 
-    pub(crate) fn mass(&self) -> f32 {
+    pub fn mass(&self) -> f32 {
         self.mass
     }
 
     pub(crate) fn scale_mass(&mut self, scale: f32) {
         self.mass *= scale;
-    }
-
-    pub(crate) fn incident_faces(&self) -> &[usize] {
-        &self.incident_faces
     }
 
     pub(crate) fn reset(&mut self) {
@@ -244,7 +251,7 @@ fn cell_volume(index: usize, triangulation_data: &TriangulationData) -> f32 {
     (pq.dot(&pr.cross(&ps))).abs() / 6.0
 }
 
-fn voronoi_tile_volume(vertex: &Vertex, triangulation_data: &TriangulationData) -> f32 {
+fn incident_elements_volume(vertex: &Vertex, triangulation_data: &TriangulationData) -> f32 {
     vertex
         .incident_faces()
         .iter()
@@ -271,8 +278,7 @@ pub fn nodes(
         .map(|(i, vertex)| {
             let node_data = NodeData::new(
                 *vertex.point(),
-                vertex.incident_faces().clone(),
-                density * voronoi_tile_volume(vertex, triangulation_data) / 4.0,
+                density * incident_elements_volume(vertex, triangulation_data) / 4.0,
                 random_velocity(),
             );
             match boundary_conditions.get(&i).cloned() {

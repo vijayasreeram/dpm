@@ -4,6 +4,7 @@ version = "0.25.1"
 edition.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 eframe = { version = "0.27.2", features = [
     "glow",
     "default_fonts",
@@ -15,7 +16,9 @@ egui_plot = "0.27.2"
 egui_extras = { version = "0.27.2", features = ["svg"] }
 ecolor = "0.27.2"
 cgal = { workspace = true, features = ["serde"] }
-cpd = { path = "../cpd", features = ["serde"] }
+cpd = { path = "../cpd", features = ["serde", "gpu"] }
+cpd-wgpu = { path = "../cpd-wgpu" }
+pollster = "0.3.0"
 nalgebra = { workspace = true, features = ["serde-serialize"] }
 serde.workspace = true
 rayon.workspace = true

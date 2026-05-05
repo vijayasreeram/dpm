@@ -35,7 +35,6 @@ pub struct Page {
     needs_reset: bool,
     auto_rotate: bool,
     run_simulation_clicked: bool,
-    sidebar_anim: f32,
 }
 
 #[derive(Debug)]
@@ -91,7 +90,6 @@ impl Page {
             needs_reset: true,
             auto_rotate: false,
             run_simulation_clicked: false,
-            sidebar_anim: 1.0,
         }
     }
 
@@ -265,7 +263,8 @@ impl Page {
                     
                     // Rotate z by current view angle to get view-space depth
                     let view_z = center_z * cy; 
-                    let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.4, 1.0);
+                    let view_z_f = if view_z.is_finite() { view_z as f32 } else { 0.0 };
+                    let depth_factor = (view_z_f * 0.5 + 0.5).clamp(0.4, 1.0);
                     
                     let base_color = Color32::from_rgba_unmultiplied(100, 100, 255, 60);
                     let [r, g, b, a] = base_color.to_array();
@@ -293,7 +292,8 @@ impl Page {
                 .for_each(|(i, v)| {
                     let p = projected_vertices[i];
                     let view_z = v.point().z * cy;
-                    let depth_factor = ((view_z * 0.5 + 0.5) as f32).clamp(0.4, 1.0);
+                    let view_z_f = if view_z.is_finite() { view_z as f32 } else { 0.0 };
+                    let depth_factor = (view_z_f * 0.5 + 0.5).clamp(0.4, 1.0);
                     
                     let base_color = Color32::from_rgb(255, 165, 0);
                     let [r, g, b, _] = base_color.to_array();
