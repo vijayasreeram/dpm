@@ -250,8 +250,15 @@ impl Page {
                         let p2_z = data.vertices()[pair.1].point().z;
                         if p1_z < self.slice_z && p2_z < self.slice_z { return; }
                     }
-                    ui.line(Line::new(vec![projected_vertices[pair.0], projected_vertices[pair.1]])
-                        .color(stroke_color).width(0.5));
+                    let p1 = projected_vertices[pair.0];
+                    let p2 = projected_vertices[pair.1];
+                    
+                    // Guard against non-finite or degenerate lines
+                    if p1[0].is_finite() && p1[1].is_finite() && p2[0].is_finite() && p2[1].is_finite() {
+                        if (p2[0] - p1[0]).abs() > 1e-10 || (p2[1] - p1[1]).abs() > 1e-10 {
+                            ui.line(Line::new(vec![p1, p2]).color(stroke_color).width(0.5));
+                        }
+                    }
                 });
             } else {
                 let (_sy, cy) = self.rotation_y.sin_cos();
@@ -260,6 +267,19 @@ impl Page {
                     if self.slice_enabled && center_z < self.slice_z { return; }
                     
                     let points: Vec<[f64; 2]> = face.0.iter().map(|&i| projected_vertices[i]).collect();
+                    
+                    // Guard: skip degenerate (zero-area) polygons in the 2D plot.
+                    // egui_plot's internal hit-testing will panic if the polygon's 
+                    // bounding box is None (which happens for zero-area polygons).
+                    let edge1_x = points[1][0] - points[0][0];
+                    let edge1_y = points[1][1] - points[0][1];
+                    let edge2_x = points[2][0] - points[0][0];
+                    let edge2_y = points[2][1] - points[0][1];
+                    let normal_z = edge1_x * edge2_y - edge1_y * edge2_x;
+                    
+                    if normal_z.abs() < 1e-10 {
+                        return;
+                    }
                     
                     // Rotate z by current view angle to get view-space depth
                     let view_z = center_z * cy; 
@@ -303,9 +323,11 @@ impl Page {
                         (b as f32 * depth_factor) as u8,
                     );
                     
-                    ui.points(Points::new(vec![p])
-                        .radius(1.5)
-                        .color(shaded_color));
+                    if p[0].is_finite() && p[1].is_finite() {
+                        ui.points(Points::new(vec![p])
+                            .radius(1.5)
+                            .color(shaded_color));
+                    }
                 });
         }
 

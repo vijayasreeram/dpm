@@ -81,16 +81,18 @@ pub fn draw_gnomon(ui: &mut PlotUi, rx: &mut f32, ry: &mut f32) {
         }
     }
 
-    // Draw axes
-    ui.line(Line::new(vec![origin, x_tip]).color(Color32::RED).width(2.5));
-    ui.line(Line::new(vec![origin, y_tip]).color(Color32::GREEN).width(2.5));
-    ui.line(Line::new(vec![origin, z_tip]).color(Color32::BLUE).width(2.5));
-
-    // Label tips
-    ui.text(egui_plot::Text::new(PlotPoint::new(x_tip[0], x_tip[1]),
-        egui::RichText::new("X").color(Color32::RED).size(12.0).strong()));
-    ui.text(egui_plot::Text::new(PlotPoint::new(y_tip[0], y_tip[1]),
-        egui::RichText::new("Y").color(Color32::GREEN).size(12.0).strong()));
-    ui.text(egui_plot::Text::new(PlotPoint::new(z_tip[0], z_tip[1]),
-        egui::RichText::new("Z").color(Color32::BLUE).size(12.0).strong()));
+    // Draw axes with numerical safety
+    let draw_axis = |ui: &mut PlotUi, from: [f64; 2], to: [f64; 2], color: Color32, label: &str| {
+        if (to[0] - from[0]).abs() > 1e-10 || (to[1] - from[1]).abs() > 1e-10 {
+            if from[0].is_finite() && from[1].is_finite() && to[0].is_finite() && to[1].is_finite() {
+                ui.line(Line::new(vec![from, to]).color(color).width(2.5));
+                ui.text(egui_plot::Text::new(PlotPoint::new(to[0], to[1]),
+                    egui::RichText::new(label).color(color).size(12.0).strong()));
+            }
+        }
+    };
+    
+    draw_axis(ui, origin, x_tip, Color32::RED, "X");
+    draw_axis(ui, origin, y_tip, Color32::GREEN, "Y");
+    draw_axis(ui, origin, z_tip, Color32::BLUE, "Z");
 }

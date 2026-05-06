@@ -180,6 +180,7 @@ pub struct Page {
     // 4.7 Playback speed
     playback_speed: f32,
     steps_accumulator: f32,
+    engine_alive: bool,
 }
 
 #[derive(Debug)]
@@ -289,6 +290,7 @@ impl Page {
             overlay_mode: OverlayMode::Stress,
             playback_speed: 1.0,
             steps_accumulator: 0.0,
+            engine_alive: true,
         }
     }
 
@@ -447,7 +449,9 @@ impl Page {
     #[must_use]
     pub fn add_contents(mut self, ui: &mut Ui) -> Response {
         puffin::profile_function!();
-        self.engine.set_refresh_token(ui.ctx());
+        if self.engine_alive {
+            self.engine.set_refresh_token(ui.ctx());
+        }
         ui.heading("Simulation");
 
         // --- Auto-rotation Logic ---
@@ -459,10 +463,9 @@ impl Page {
         macro_rules! update_receivers {
             ( $( $receiver:ident ),*) => {
                 $(
-                    self.receivers
-            .$receiver
-            .update()
-            .expect("Sender should not be dropped");
+                    if let Err(_) = self.receivers.$receiver.update() {
+                         self.engine_alive = false;
+                    }
                 )*
             };
         }
@@ -628,10 +631,13 @@ impl Page {
                             Plot::new("energy_plot")
                                 .height(120.0)
                                 .allow_drag(false).allow_zoom(false).allow_scroll(false)
-                                .show_axes([false, true])
+                                .show_grid(false)
+                                .show_axes(false)
                                 .show(ui, |plot_ui| {
                                     let pts: Vec<[f64; 2]> = self.analytics_history.iter()
-                                        .map(|p| [p.time, p.total_strain_energy]).collect();
+                                        .map(|p| [p.time, p.total_strain_energy])
+                                        .filter(|p| p[0].is_finite() && p[1].is_finite())
+                                        .collect();
                                     plot_ui.line(Line::new(pts)
                                         .color(Color32::from_rgb(129, 140, 248)).width(2.0));
                                 });
@@ -643,10 +649,13 @@ impl Page {
                             Plot::new("kinetic_energy_plot")
                                 .height(120.0)
                                 .allow_drag(false).allow_zoom(false).allow_scroll(false)
-                                .show_axes([false, true])
+                                .show_grid(false)
+                                .show_axes(false)
                                 .show(ui, |plot_ui| {
                                     let pts: Vec<[f64; 2]> = self.analytics_history.iter()
-                                        .map(|p| [p.time, p.total_kinetic_energy]).collect();
+                                        .map(|p| [p.time, p.total_kinetic_energy])
+                                        .filter(|p| p[0].is_finite() && p[1].is_finite())
+                                        .collect();
                                     plot_ui.line(Line::new(pts)
                                         .color(Color32::from_rgb(52, 211, 153)).width(2.0));
                                 });
@@ -660,10 +669,13 @@ impl Page {
                             Plot::new("max_stress_plot")
                                 .height(120.0)
                                 .allow_drag(false).allow_zoom(false).allow_scroll(false)
-                                .show_axes([false, true])
+                                .show_grid(false)
+                                .show_axes(false)
                                 .show(ui, |plot_ui| {
                                     let pts: Vec<[f64; 2]> = self.analytics_history.iter()
-                                        .map(|p| [p.time, p.max_stress]).collect();
+                                        .map(|p| [p.time, p.max_stress])
+                                        .filter(|p| p[0].is_finite() && p[1].is_finite())
+                                        .collect();
                                     plot_ui.line(Line::new(pts)
                                         .color(Color32::from_rgb(248, 113, 113)).width(2.0));
                                 });
@@ -675,10 +687,13 @@ impl Page {
                             Plot::new("broken_count_plot")
                                 .height(100.0)
                                 .allow_drag(false).allow_zoom(false).allow_scroll(false)
-                                .show_axes([false, true])
+                                .show_grid(false)
+                                .show_axes(false)
                                 .show(ui, |plot_ui| {
                                     let pts: Vec<[f64; 2]> = self.analytics_history.iter()
-                                        .map(|p| [p.time, p.broken_count as f64]).collect();
+                                        .map(|p| [p.time, p.broken_count as f64])
+                                        .filter(|p| p[0].is_finite() && p[1].is_finite())
+                                        .collect();
                                     plot_ui.line(Line::new(pts)
                                         .color(Color32::from_rgb(251, 146, 60)).width(2.0));
                                 });
@@ -793,7 +808,10 @@ impl Page {
             self.gpu_pipeline.is_some(),
         );
         if let Some(config) = config {
-            self.engine.configure(config);
+            self.configure_error = None;
+            if self.engine_alive {
+                self.engine.configure(config);
+            }
         }
 
         if let Some(state) = &mut self.plot_dialog_state {
@@ -807,7 +825,9 @@ impl Page {
                     self.plot_dialog_state = None;
                     if self.selected_boundary_id != Some(id) {
                         self.selected_boundary_id = Some(id);
-                        self.engine.record_boundary_data(id);
+                        if self.engine_alive {
+                            self.engine.record_boundary_data(id);
+                        }
                     }
                 }
             }
@@ -1027,37 +1047,48 @@ impl Page {
             });
     }
 
+    fn record_stress_data_of_element(&mut self, index: usize) {
+        if self.engine_alive {
+            self.engine.record_stress_data_of_element(index);
+        }
+        self.selected_element_index = Some(index);
+    }
+
     fn record_stress_data(&mut self, index: usize) {
         puffin::profile_function!();
         if self.selected_element_index == Some(index) {
             return;
         }
         self.stop_recording_stress_data();
-        self.engine.record_stress_data_of_element(index);
-        self.selected_element_index = Some(index);
+        self.record_stress_data_of_element(index);
     }
 
     fn stop_recording_stress_data(&mut self) {
         puffin::profile_function!();
         if let Some(handle) = self.selected_element_index.take() {
-            self.engine.stop_recording_stress_data(handle);
+            if self.engine_alive {
+                self.engine.stop_recording_stress_data(handle);
+            }
         }
     }
 
     fn record_vertex_position(&mut self, index: usize) {
-        puffin::profile_function!();
         if self.selected_vertex_index == Some(index) {
             return;
         }
         self.stop_recording_vertex_position();
-        self.engine.record_vertex_position(index);
+        if self.engine_alive {
+            self.engine.record_vertex_position(index);
+        }
         self.selected_vertex_index = Some(index);
     }
 
     fn stop_recording_vertex_position(&mut self) {
         puffin::profile_function!();
         if let Some(index) = self.selected_vertex_index.take() {
-            self.engine.stop_recording_vertex_position(index);
+            if self.engine_alive {
+                self.engine.stop_recording_vertex_position(index);
+            }
         }
     }
 
@@ -1087,6 +1118,16 @@ impl Page {
             0.0,
             egui::Color32::from_rgba_unmultiplied(99, 102, 241, glow_alpha),
         );
+
+        if !self.engine_alive {
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::from_rgb(248, 113, 113), "⚠️ Simulation engine disconnected. The physics worker may have encountered an error.");
+                if ui.button("Details").clicked() {
+                    // Show last error if any
+                }
+            });
+            return;
+        }
 
         ui.horizontal(|ui| {
             // --- Left: Status dot + Simulation Stats ---
@@ -1127,22 +1168,24 @@ impl Page {
 
             // --- Center: Playback HUD ---
             let available_width = ui.available_width();
-            ui.allocate_ui_at_rect(egui::Rect::from_center_size(
-                ui.cursor().center() + egui::vec2(available_width / 2.0 - 60.0, 0.0),
-                egui::vec2(120.0, 32.0),
-            ), |ui| {
-                ui.horizontal(|ui| {
-                    let frame = self.receivers.frame_receiver.data.as_ref();
-                    let progress = frame.map(|f| *f.progress()).unwrap_or_default();
-                    if progress > 0.0 {
-                        if ui.button(egui::RichText::new(unicode_symbols::REFRESH).size(16.0))
-                            .on_hover_text("Reset simulation").clicked() {
-                            self.engine.rewind();
-                        }
+            let controls_width = 120.0;
+            ui.add_space((available_width - controls_width) / 2.0);
+            
+            ui.horizontal(|ui| {
+                let frame = self.receivers.frame_receiver.data.as_ref();
+                let progress = frame.map(|f| *f.progress()).unwrap_or_default();
+                let progress_f = if progress.is_finite() { progress } else { 0.0 };
+                
+                if progress_f > 0.0 {
+                    if ui.button(egui::RichText::new(unicode_symbols::REFRESH).size(16.0))
+                        .on_hover_text("Reset simulation").clicked() {
+                        self.engine.rewind();
                     }
-                    self.playback_toggle(ui, state);
-                });
+                }
+                self.playback_toggle(ui, state);
             });
+            
+            ui.add_space((available_width - controls_width) / 2.0);
 
             // --- Right: Animated Progress + Runtime ---
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1219,6 +1262,7 @@ impl Page {
         series
             .par_iter()
             .map(|value| [*value.time_stamp() as f64, value.value()[index] as f64])
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
             .collect()
     }
 
@@ -1240,6 +1284,7 @@ impl Page {
             .show(ui, |ui| {
                 Plot::new(plot_id)
                     .link_cursor(plot_cursor_group_id, true, true)
+                    .show_grid(false)
                     .custom_x_axes(vec![AxisHints::new_x().label("Duration")])
                     .custom_y_axes(vec![AxisHints::new_y().label(plot_y_label)])
                     .show(ui, |ui| {
@@ -1295,6 +1340,7 @@ impl Page {
                     *value.value().index(component) as f64,
                 ]
             })
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
             .collect()
     }
 
@@ -1333,6 +1379,7 @@ impl Page {
                     $series
                         .par_iter()
                         .map(|tsv| [*tsv.time_stamp() as f64, tsv.value()[$index] as f64])
+                        .filter(|p| p[0].is_finite() && p[1].is_finite())
                         .collect()
                 }
             };
@@ -1341,6 +1388,7 @@ impl Page {
                     $series
                         .par_iter()
                         .map(|tsv| [*tsv.time_stamp() as f64, tsv.value().$kind()[$index] as f64])
+                        .filter(|p| p[0].is_finite() && p[1].is_finite())
                         .collect()
                 }
             };
@@ -1508,6 +1556,10 @@ impl Page {
                 self.rotation_y += 0.01;
                 ui.ctx().request_repaint();
             }
+            
+            // Ensure camera rotations are always finite
+            if !self.rotation_x.is_finite() { self.rotation_x = -0.5; }
+            if !self.rotation_y.is_finite() { self.rotation_y = 0.5; }
 
             let result = self.plot_frame_optimized(ui, data, &projected_nodes, &projector);
             gnomon::draw_gnomon(ui, &mut self.rotation_x, &mut self.rotation_y);
@@ -1791,7 +1843,11 @@ impl Page {
                 let edge2_y = face[2][1] - face[0][1];
                 let normal_z = edge1_x * edge2_y - edge1_y * edge2_x;
 
-                if normal_z > 0.0 {
+                // Guard: skip degenerate (zero-area / collinear) triangles.
+                // egui's internal hit_test unwraps a bounding-box Option that is
+                // None for such polygons, causing an unconditional panic at
+                // egui/src/hit_test.rs:265. A threshold of 1e-10 is safe.
+                if normal_z > 1e-10 {
                     ui.polygon(egui_plot::Polygon::new(face.to_vec())
                         .fill_color(color)
                         .stroke(stroke));
@@ -1844,7 +1900,12 @@ impl Page {
             let from = projected_nodes[i];
             let to = projector.project(tip);
             
-            ui.line(Line::new(vec![from, to]).color(ORANGE).width(0.8));
+            // Guard against non-finite or degenerate lines
+            if from[0].is_finite() && from[1].is_finite() && to[0].is_finite() && to[1].is_finite() {
+                if (to[0] - from[0]).abs() > 1e-10 || (to[1] - from[1]).abs() > 1e-10 {
+                    ui.line(Line::new(vec![from, to]).color(ORANGE).width(0.8));
+                }
+            }
         }
     }
 
@@ -1895,6 +1956,14 @@ impl Page {
         let bar_y_min = bounds.min()[1] + (bounds.max()[1] - bounds.min()[1]) * 0.05;
         let bar_y_max = bounds.max()[1] - (bounds.max()[1] - bounds.min()[1]) * 0.05;
         let step_h = (bar_y_max - bar_y_min) / steps as f64;
+
+        // Guard: skip colorbar if the plot bounds are degenerate (zero area).
+        // A zero step_h would produce rectangles with identical top/bottom
+        // points, triggering the same egui hit_test.rs:265 unwrap() panic.
+        if step_h.abs() < 1e-10 || !step_h.is_finite() || 
+           (bar_x_max - bar_x_min).abs() < 1e-10 || !bar_x_max.is_finite() {
+            return;
+        }
 
         for i in 0..steps {
             let t = i as f32 / (steps - 1) as f32;
